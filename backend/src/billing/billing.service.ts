@@ -1,6 +1,126 @@
-import { Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import Stripe from 'stripe';
+import { DataSource } from 'typeorm';
+import { Repository } from 'typeorm/repository/Repository.js';
+import { Tenant } from '../entities/tenant';
+import { Vacancy } from '../entities/vacancy';
+import { STRIPE_CLIENT } from './stripe.provider';
+import { UserDto } from '../user/dto/user.dto';
+import { FREE_VACANCY_LIMIT, Plan, PRO_STATUSES } from '../entities/plan';
+import { BillingInfoDto } from './dto/BillingInfoDto';
 
 @Injectable()
 export class BillingService {
-  constructor() {}
+  private readonly logger = new Logger(BillingService.name);
+
+  constructor(
+    @Inject(STRIPE_CLIENT) private readonly stripe: Stripe,
+    @InjectRepository(Tenant)
+    private readonly tenantRepository: Repository<Tenant>,
+    @InjectRepository(Vacancy)
+    private readonly vacancyRepository: Repository<Vacancy>,
+    private readonly dataSource: DataSource,
+  ) {}
+
+  async getBillingInfo(user: UserDto): Promise<BillingInfoDto> {
+    const tenant = await this.getTenantOrThrow(user.tenantId);
+    const plan = this.planFromStatus(tenant.subscriptionStatus);
+
+    return {
+      plan,
+      status: tenant.subscriptionStatus,
+      currentPeriodEnd: tenant.currentPeriodEnd,
+      cancelAtPeriodEnd: tenant.cancelAtPeriodEnd,
+      vacancyLimit: plan === Plan.pro ? null : FREE_VACANCY_LIMIT,
+    };
+  }
+
+  async createCheckoutSession(
+    user: UserDto,
+  ): Promise<{ clientSecret: string }> {
+    const tenant = await this.getTenantOrThrow(user.tenantId);
+    if (this.planFromStatus(tenant.subscriptionStatus) === Plan.pro)
+      throw new ConflictException('This company is already on the Pro plan.');
+
+    const customerId = await this.getOrCreateCustomer(tenant);
+
+    const session = await this.stripe.checkout.sessions.create({
+      ui_mode: 'embedded_page',
+      mode: 'subscription',
+      customer: customerId,
+      line_items: [{ price: process.env.STRIPE_PRO_PRICE_ID!, quantity: 1 }],
+      client_reference_id: tenant.id,
+      subscription_data: { metadata: { tenantId: tenant.id } },
+      return_url: `${process.env.FRONTEND_URL}/billing?checkout=success`,
+    });
+
+    if (!session.client_secret) {
+      throw new InternalServerErrorException(
+        'Stripe returned no client secret.',
+      );
+    }
+
+    return { clientSecret: session.client_secret };
+  }
+
+  async createPortalSession(user: UserDto): Promise<{ url: string }> {
+    const tenant = await this.getTenantOrThrow(user.tenantId);
+
+    if (!tenant.stripeCustomerId)
+      throw new BadRequestException('No billing account yet. Upgrade first.');
+
+    const portal = await this.stripe.billingPortal.sessions.create({
+      customer: tenant.stripeCustomerId,
+      return_url: `${process.env.FRONTEND_URL}/billing`,
+    });
+
+    return { url: portal.url };
+  }
+
+  private planFromStatus(
+    status: Stripe.Subscription.Status | undefined | null,
+  ): Plan {
+    if (!status) return Plan.free;
+
+    return PRO_STATUSES.includes(status) ? Plan.pro : Plan.free;
+  }
+
+  private async getTenantOrThrow(
+    tenantId: string | undefined,
+  ): Promise<Tenant> {
+    if (!tenantId)
+      throw new ForbiddenException('This user does not belong to a company.');
+
+    const tenant = await this.tenantRepository.findOne({
+      where: { id: tenantId },
+    });
+
+    if (!tenant) throw new NotFoundException('Company not found.');
+
+    return tenant;
+  }
+
+  private async getOrCreateCustomer(tenant: Tenant): Promise<string> {
+    if (tenant.stripeCustomerId) return tenant.stripeCustomerId; // reuse: one customer per tenant
+
+    const customer = await this.stripe.customers.create(
+      { email: tenant.email, metadata: { tenantId: tenant.id } },
+      { idempotencyKey: `customer-for-tenant-${tenant.id}` }, // a retried request can't make a 2nd customer
+    );
+
+    tenant.stripeCustomerId = customer.id;
+    await this.tenantRepository.save(tenant);
+
+    return customer.id;
+  }
 }
