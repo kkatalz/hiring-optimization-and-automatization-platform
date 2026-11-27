@@ -4,3 +4,6 @@
 export const baseURL =
   import.meta.env.VITE_API_URL ??
   'https://hiring-platform-api-h3bz.onrender.com';
+
+export const stripePublishableKey =
+  import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY ?? ''; // if '' -> the Billing page shows "payments not configured"

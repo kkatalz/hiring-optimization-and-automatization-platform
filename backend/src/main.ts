@@ -16,6 +16,9 @@ const requiredEnvVars = [
   'SENDGRID_API_KEY',
   'SENDGRID_FROM_EMAIL',
   'FRONTEND_URL',
+  'STRIPE_SECRET_KEY',
+  'STRIPE_WEBHOOK_SECRET',
+  'STRIPE_PRO_PRICE_ID',
 ] as const;
 
 for (const envVar of requiredEnvVars) {
