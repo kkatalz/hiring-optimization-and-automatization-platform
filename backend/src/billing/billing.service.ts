@@ -104,6 +104,30 @@ export class BillingService {
     });
   }
 
+  async canCreateVacancy(
+    tenantId: string,
+    manager: EntityManager,
+  ): Promise<void> {
+    if (!tenantId)
+      throw new ForbiddenException('This user does not belong to a company.');
+
+    const tenant = await manager.findOne(Tenant, {
+      where: { id: tenantId },
+      lock: { mode: 'pessimistic_write' }, // a second upcoming request waits here
+    });
+
+    if (!tenant) throw new NotFoundException('Company not found.');
+
+    if (this.planFromStatus(tenant.subscriptionStatus) === Plan.pro) return;
+
+    const vacancyCount = await manager.count(Vacancy, { where: { tenantId } });
+
+    if (vacancyCount >= FREE_VACANCY_LIMIT)
+      throw new ForbiddenException(
+        `Free plan limit reached. Upgrade to Pro to create more than ${FREE_VACANCY_LIMIT} vacancies.`,
+      );
+  }
+
   private async applyEvent(
     event: Stripe.Event,
     manager: EntityManager,
