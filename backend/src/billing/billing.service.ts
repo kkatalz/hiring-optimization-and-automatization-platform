@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import Stripe from 'stripe';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { Repository } from 'typeorm/repository/Repository.js';
 import { Tenant } from '../entities/tenant';
 import { Vacancy } from '../entities/vacancy';
@@ -18,6 +18,7 @@ import { STRIPE_CLIENT } from './stripe.provider';
 import { UserDto } from '../user/dto/user.dto';
 import { FREE_VACANCY_LIMIT, Plan, PRO_STATUSES } from '../entities/plan';
 import { BillingInfoDto } from './dto/BillingInfoDto';
+import { StripeWebhookEvent } from '../entities/stripeWebhookEvent';
 
 @Injectable()
 export class BillingService {
@@ -85,6 +86,82 @@ export class BillingService {
     });
 
     return { url: portal.url };
+  }
+
+  async handleEvent(event: Stripe.Event): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      const webhookEventHappened = await manager.findOneBy(StripeWebhookEvent, {
+        id: event.id,
+      });
+
+      if (webhookEventHappened) return;
+
+      await this.applyEvent(event, manager);
+      await manager.insert(StripeWebhookEvent, {
+        id: event.id,
+        type: event.type,
+      });
+    });
+  }
+
+  private async applyEvent(
+    event: Stripe.Event,
+    manager: EntityManager,
+  ): Promise<void> {
+    switch (event.type) {
+      case 'checkout.session.completed': {
+        const session = event.data.object;
+
+        if (session.mode !== 'subscription' || !session.subscription) return;
+
+        const subscriptionId =
+          typeof session.subscription === 'string'
+            ? session.subscription
+            : session.subscription.id;
+
+        await this.syncSubscription(subscriptionId, manager);
+        return;
+      }
+
+      case 'customer.subscription.created':
+      case 'customer.subscription.updated':
+      case 'customer.subscription.deleted':
+        await this.syncSubscription(event.data.object.id, manager);
+        return;
+
+      default:
+        return;
+    }
+  }
+
+  /** Synchronizes the subscription status with the tenant's billing information. */
+  private async syncSubscription(
+    subscriptionId: string,
+    manager: EntityManager,
+  ): Promise<void> {
+    const subscription =
+      await this.stripe.subscriptions.retrieve(subscriptionId);
+
+    const tenantId = subscription.metadata.tenantId;
+    const tenant = tenantId
+      ? await manager.findOneBy(Tenant, { id: tenantId })
+      : null;
+
+    if (!tenant) {
+      this.logger.warn(
+        `Subscription ${subscription.id} has no known tenant; ignored.`,
+      );
+      return;
+    }
+
+    tenant.stripeSubscriptionId = subscription.id;
+    tenant.subscriptionStatus = subscription.status;
+    tenant.cancelAtPeriodEnd = subscription.cancel_at_period_end;
+
+    const periodEnd = subscription.items.data[0]?.current_period_end; // Unix seconds
+    tenant.currentPeriodEnd = periodEnd ? new Date(periodEnd * 1000) : null;
+
+    await manager.save(tenant);
   }
 
   private planFromStatus(
