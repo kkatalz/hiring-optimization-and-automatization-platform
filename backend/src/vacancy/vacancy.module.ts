@@ -7,6 +7,7 @@ import { VacancyService } from '../vacancy/vacancy.service';
 import { UserModule } from '../user/user.module';
 import { QuestionModule } from '../question/question.module';
 import { VacancySubmissionModule } from '../vacancySubmission/vacancySubmission.module';
+import { BillingModule } from '../billing/billing.module';
 
 @Module({
   imports: [
@@ -14,6 +15,7 @@ import { VacancySubmissionModule } from '../vacancySubmission/vacancySubmission.
     UserModule,
     QuestionModule,
     forwardRef(() => VacancySubmissionModule),
+    BillingModule,
   ],
   controllers: [VacancyController],
   providers: [VacancyService],

@@ -7,8 +7,10 @@ import { jwtDecode } from 'jwt-decode';
 import { getAxiosErrorMessage } from '@/shared/lib/errorMessage';
 import type { User } from '@/types';
 import api from '@/app/api/httpClient';
+import { refreshAccessToken } from '@/app/api/refreshAccessToken';
 import { authApi } from '@/features/auth/api/authEndpoints';
 import { vacancyApi } from '@/features/vacancies/api/vacancyEndpoints';
+import { sessionExpired, tokenRefreshed } from './authActions';
 
 interface AuthState {
   user: User | null;
@@ -65,6 +67,13 @@ const authSlice = createSlice({
       state.status = 'unauthenticated';
     });
 
+    // Silent refresh from baseApi after a 401 (see baseQueryWithReauth).
+    builder.addCase(tokenRefreshed, (state, action) => {
+      if (state.user) state.user.token = action.payload;
+    });
+
+    builder.addCase(sessionExpired, clearSession);
+
     // The signed-in user's email is shown from the session, so a successful
     // change has to land here too - otherwise the profile page keeps
     // displaying the old address until the next refresh.
@@ -107,14 +116,15 @@ export const logoutSession = createAsyncThunk<void, void>(
 export const refreshSession = createAsyncThunk<User>(
   'auth/refresh',
   async () => {
-    const { data } = await api.post<{ accessToken: string }>('/auth/refresh');
-    const { id } = jwtDecode<{ id: string }>(data.accessToken);
+    // Shared with baseQueryWithReauth: one /auth/refresh call at a time.
+    const accessToken = await refreshAccessToken();
+    const { id } = jwtDecode<{ id: string }>(accessToken);
     const user = await api.get<User>(`/users/${id}`, {
       headers: {
-        Authorization: `Bearer ${data.accessToken}`,
+        Authorization: `Bearer ${accessToken}`,
       },
     });
-    return { ...user.data, token: data.accessToken };
+    return { ...user.data, token: accessToken };
   },
 );
 

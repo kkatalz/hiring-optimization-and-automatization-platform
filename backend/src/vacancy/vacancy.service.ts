@@ -1,5 +1,10 @@
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, SelectQueryBuilder } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  Repository,
+  SelectQueryBuilder,
+} from 'typeorm';
 
 import { Vacancy } from '../entities/vacancy';
 import { VacancyQuestion } from '../entities/vacancyQuestion';
@@ -42,6 +47,7 @@ import {
   paginateArray,
   toPaginatedResponse,
 } from '../types/pagination';
+import { BillingService } from '../billing/billing.service';
 
 @Injectable()
 export class VacancyService {
@@ -57,6 +63,9 @@ export class VacancyService {
 
     @Inject(forwardRef(() => VacancySubmissionService))
     private readonly vacancySubmissionService: VacancySubmissionService,
+
+    private readonly dataSource: DataSource,
+    private readonly billingService: BillingService,
   ) {}
 
   async findAllVacancies(tenantId?: string): Promise<VacancyDto[]> {
@@ -326,7 +335,10 @@ export class VacancyService {
   ): Promise<VacancyDto> {
     const { vacancyQuestions, ...vacancyFields } = createVacancyDto;
 
-    const savedVacancy = await this.saveBaseVacancy(vacancyFields, creator);
+    const savedVacancy = await this.dataSource.transaction(async (manager) => {
+      await this.billingService.canCreateVacancy(creator.tenantId!, manager);
+      return this.saveBaseVacancy(vacancyFields, creator, manager);
+    });
 
     if (vacancyQuestions?.length) {
       await this.handleVacancyQuestions(
@@ -581,14 +593,17 @@ export class VacancyService {
   private async saveBaseVacancy(
     fields: Partial<CreateVacancyDto>,
     creator: UserDto,
+    manager: EntityManager,
   ): Promise<Vacancy> {
-    const vacancy = this.vacancyRepository.create({
-      ...fields,
-      tenantId: creator.tenantId,
-      createdById: creator.id,
-    });
+    const repository = manager.getRepository(Vacancy); // the transaction's repository, not this.vacancyRepository
 
-    return this.vacancyRepository.save(vacancy);
+    return repository.save(
+      repository.create({
+        ...fields,
+        tenantId: creator.tenantId,
+        createdById: creator.id,
+      }),
+    );
   }
 
   /**

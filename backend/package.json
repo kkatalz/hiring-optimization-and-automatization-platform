@@ -57,6 +57,7 @@
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
     "sinon": "^21.0.1",
+    "stripe": "^23.2.0",
     "typeorm": "^0.3.28"
   },
   "devDependencies": {

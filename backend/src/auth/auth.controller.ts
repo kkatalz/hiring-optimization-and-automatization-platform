@@ -23,7 +23,7 @@ import { AuthUser } from '../decorators/authUser.dto';
 import { Roles } from '../decorators/roles.decorator';
 import { UserRole } from '../entities/role.enum';
 import { UserDto } from '../user/dto/user.dto';
-import { Request, Response } from 'express';
+import { CookieOptions, Request, Response } from 'express';
 import { userToUserDto } from '../user/map/user.map';
 
 @Controller('auth')
@@ -246,12 +246,25 @@ export class AuthController {
       );
   }
 
+  // Browsers drop a SameSite=None cookie that is not Secure.
+  // Secure needs HTTPS. So: in production (Vercel -> Render, cross-site, HTTPS) use
+  // None + Secure; locally (localhost:5173 -> localhost:3000, same site,
+  // plain HTTP) use Lax, which the browser sends because ports don't count
+  // towards "site".
+  private refreshCookieOptions(): CookieOptions {
+    const isProduction = process.env.NODE_ENV === 'production';
+
+    return {
+      httpOnly: true,
+      secure: isProduction,
+      sameSite: isProduction ? 'none' : 'lax',
+      path: '/auth',
+    };
+  }
+
   private setRefreshTokenCookie(res: Response, token: string): void {
     res.cookie('refresh_token', token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'none',
-      path: '/auth',
+      ...this.refreshCookieOptions(),
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
   }
@@ -269,11 +282,6 @@ export class AuthController {
   }
 
   private clearRefreshTokenCookie(res: Response): void {
-    res.clearCookie('refresh_token', {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'none',
-      path: '/auth',
-    });
+    res.clearCookie('refresh_token', this.refreshCookieOptions());
   }
 }

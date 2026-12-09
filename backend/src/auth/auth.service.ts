@@ -46,7 +46,7 @@ export class AuthService {
       process.env.JWT_ACCESS_SECRET!,
       {
         expiresIn: (process.env.JWT_ACCESS_EXPIRES_IN ||
-          '60m') as SignOptions['expiresIn'],
+          '15m') as SignOptions['expiresIn'],
       },
     );
   }

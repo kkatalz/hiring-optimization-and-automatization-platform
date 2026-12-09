@@ -22,6 +22,7 @@ import { InterviewModule } from './interview/interview.module';
 import { CandidateProfileModule } from './candidateProfile/candidateProfile.module';
 import { QuestionModule } from './question/question.module';
 import { ClusteringModule } from './clustering/clustering.module';
+import { BillingModule } from './billing/billing.module';
 
 @Module({
   imports: [
@@ -41,6 +42,7 @@ import { ClusteringModule } from './clustering/clustering.module';
     InterviewModule,
     QuestionModule,
     ClusteringModule,
+    BillingModule,
   ],
   providers: [
     {
