@@ -28,8 +28,6 @@ export class BillingService {
     @Inject(STRIPE_CLIENT) private readonly stripe: Stripe,
     @InjectRepository(Tenant)
     private readonly tenantRepository: Repository<Tenant>,
-    @InjectRepository(Vacancy)
-    private readonly vacancyRepository: Repository<Vacancy>,
     private readonly dataSource: DataSource,
   ) {}
 
@@ -49,29 +47,48 @@ export class BillingService {
   async createCheckoutSession(
     user: UserDto,
   ): Promise<{ clientSecret: string }> {
-    const tenant = await this.getTenantOrThrow(user.tenantId);
-    if (this.planFromStatus(tenant.subscriptionStatus) === Plan.pro)
-      throw new ConflictException('This company is already on the Pro plan.');
+    return this.dataSource.transaction(async (manager) => {
+      const tenant = await this.getTenantOrThrow(user.tenantId, manager, true);
 
-    const customerId = await this.getOrCreateCustomer(tenant);
+      const customerId = await this.getOrCreateCustomer(tenant, manager);
 
-    const session = await this.stripe.checkout.sessions.create({
-      ui_mode: 'embedded_page',
-      mode: 'subscription',
-      customer: customerId,
-      line_items: [{ price: process.env.STRIPE_PRO_PRICE_ID!, quantity: 1 }],
-      client_reference_id: tenant.id,
-      subscription_data: { metadata: { tenantId: tenant.id } },
-      return_url: `${process.env.FRONTEND_URL}/billing?checkout=success`,
+      const subscriptions = this.stripe.subscriptions.list({
+        customer: customerId,
+      });
+
+      for await (const sub of subscriptions) {
+        if (PRO_STATUSES.includes(sub.status))
+          throw new ConflictException(
+            'This company already has a Pro subscription. Use "Manage billing" to change it.',
+          );
+      }
+
+      // Close open sessions before creating a new one
+      const openSessions = this.stripe.checkout.sessions.list({
+        customer: customerId,
+        status: 'open',
+      });
+
+      for await (const openSession of openSessions)
+        await this.stripe.checkout.sessions.expire(openSession.id);
+
+      const session = await this.stripe.checkout.sessions.create({
+        ui_mode: 'embedded_page',
+        mode: 'subscription',
+        customer: customerId,
+        line_items: [{ price: process.env.STRIPE_PRO_PRICE_ID!, quantity: 1 }],
+        client_reference_id: tenant.id,
+        subscription_data: { metadata: { tenantId: tenant.id } },
+        return_url: `${process.env.FRONTEND_URL}/billing?checkout=success`,
+      });
+
+      if (!session.client_secret) {
+        throw new InternalServerErrorException(
+          'Stripe returned no client secret.',
+        );
+      }
+      return { clientSecret: session.client_secret };
     });
-
-    if (!session.client_secret) {
-      throw new InternalServerErrorException(
-        'Stripe returned no client secret.',
-      );
-    }
-
-    return { clientSecret: session.client_secret };
   }
 
   async createPortalSession(user: UserDto): Promise<{ url: string }> {
@@ -158,7 +175,7 @@ export class BillingService {
     }
   }
 
-  /** Synchronizes the subscription status with the tenant's billing information. */
+  /** Synchronizes the subscription status with the tenant's billing information. Cancels incoming duplicates */
   private async syncSubscription(
     subscriptionId: string,
     manager: EntityManager,
@@ -168,13 +185,36 @@ export class BillingService {
 
     const tenantId = subscription.metadata.tenantId;
     const tenant = tenantId
-      ? await manager.findOneBy(Tenant, { id: tenantId })
+      ? await manager.findOne(Tenant, {
+          where: { id: tenantId },
+          lock: { mode: 'pessimistic_write' },
+        })
       : null;
 
     if (!tenant) {
       this.logger.warn(
         `Subscription ${subscription.id} has no known tenant; ignored.`,
       );
+      return;
+    }
+
+    const isDuplicate =
+      !!tenant.stripeSubscriptionId &&
+      tenant.stripeSubscriptionId !== subscription.id &&
+      this.planFromStatus(tenant.subscriptionStatus) === Plan.pro;
+
+    if (isDuplicate) {
+      if (
+        subscription.status !== 'canceled' &&
+        subscription.status !== 'incomplete_expired'
+      ) {
+        await this.stripe.subscriptions.cancel(subscription.id);
+
+        this.logger.warn(
+          `Incoming subscription duplicates the existing one ${tenant.stripeSubscriptionId} for tenant ${tenantId}. Cancelled subscription ${subscription.id}.`,
+        );
+      }
+
       return;
     }
 
@@ -198,12 +238,15 @@ export class BillingService {
 
   private async getTenantOrThrow(
     tenantId: string | undefined,
+    manager: EntityManager = this.tenantRepository.manager,
+    lock = false,
   ): Promise<Tenant> {
     if (!tenantId)
       throw new ForbiddenException('This user does not belong to a company.');
 
-    const tenant = await this.tenantRepository.findOne({
+    const tenant = await manager.findOne(Tenant, {
       where: { id: tenantId },
+      ...(lock && { lock: { mode: 'pessimistic_write' } }),
     });
 
     if (!tenant) throw new NotFoundException('Company not found.');
@@ -211,7 +254,10 @@ export class BillingService {
     return tenant;
   }
 
-  private async getOrCreateCustomer(tenant: Tenant): Promise<string> {
+  private async getOrCreateCustomer(
+    tenant: Tenant,
+    manager: EntityManager,
+  ): Promise<string> {
     if (tenant.stripeCustomerId) return tenant.stripeCustomerId; // reuse: one customer per tenant
 
     const customer = await this.stripe.customers.create(
@@ -220,7 +266,7 @@ export class BillingService {
     );
 
     tenant.stripeCustomerId = customer.id;
-    await this.tenantRepository.save(tenant);
+    await manager.save(tenant);
 
     return customer.id;
   }

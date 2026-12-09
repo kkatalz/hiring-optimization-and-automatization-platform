@@ -26,7 +26,7 @@ export class BillingController {
   ) {}
 
   @Get('me')
-  @Roles(UserRole.admin, UserRole.recruiter)
+  @Roles(UserRole.superAdmin, UserRole.admin, UserRole.recruiter)
   getBilling(@AuthUser() user: UserDto) {
     return this.billingService.getBillingInfo(user);
   }
