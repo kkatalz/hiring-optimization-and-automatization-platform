@@ -1,23 +1,13 @@
-import { baseURL } from '@/app/config';
-import type { RootState } from '@/app/store';
-import { createApi, fetchBaseQuery } from '@reduxjs/toolkit/query/react';
+import { createBaseQueryWithReauth } from '@/app/api/baseQueryWithReauth';
+import { createApi } from '@reduxjs/toolkit/query/react';
 
-export const PUBLIC_ENDPOINT = { isPublic: true };
+export { PUBLIC_ENDPOINT } from '@/app/api/baseQueryWithReauth';
 
 export const baseApi = createApi({
   reducerPath: 'baseApi',
-  baseQuery: fetchBaseQuery({
-    baseUrl: baseURL,
-    credentials: 'include',
-    prepareHeaders: (headers, { getState, extraOptions }) => {
-      const isPublic = (extraOptions as typeof PUBLIC_ENDPOINT | undefined)
-        ?.isPublic;
-      if (isPublic) return headers;
-
-      const token = (getState() as RootState).auth.user?.token;
-      if (token) headers.set('Authorization', `Bearer ${token}`);
-      return headers;
-    },
+  // Adds the access token, and refreshes it on a 401.
+  baseQuery: createBaseQueryWithReauth((dispatch) => {
+    dispatch(baseApi.util.resetApiState()); // drop the old user's cache
   }),
   tagTypes: [
     'Vacancy',
