@@ -17,6 +17,7 @@ import MyProfilePage from '@/features/profile/pages/MyProfilePage';
 import ResetPasswordPage from '@/features/auth/pages/ResetPasswordPage';
 import RegisterPage from '@/features/auth/pages/RegisterPage';
 import HomePage from '@/features/home/pages/HomePage';
+import BillingPage from '@/features/billing/pages/BillingPage';
 
 const routes = createBrowserRouter([
   {
@@ -57,6 +58,7 @@ const routes = createBrowserRouter([
                 Component: RequireRole,
                 children: [
                   { path: '/vacancies', Component: MainVacanciesPage },
+                  { path: '/billing', Component: BillingPage },
                 ],
               },
             ],

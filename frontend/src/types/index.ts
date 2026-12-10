@@ -20,3 +20,4 @@ export * from './vacancyQuestion';
 export * from './question';
 export * from './vacancySubmission';
 export * from './interview';
+export * from './billing';

@@ -9,6 +9,7 @@ import ListItemText from '@mui/material/ListItemText';
 import WorkIcon from '@mui/icons-material/Work';
 import HomeIcon from '@mui/icons-material/Home';
 import AccountCircleIcon from '@mui/icons-material/AccountCircle';
+import AttachMoneyIcon from '@mui/icons-material/AttachMoney';
 import { Link, useLocation } from 'react-router-dom';
 import { useAppSelector } from '@/app/hooks';
 import { isStaff } from '@/shared/auth/roles';
@@ -50,6 +51,16 @@ export default function PermanentDrawer({
             to: '/my-profile',
             icon: <AccountCircleIcon />,
           },
+
+          ...(isStaff(user?.role)
+            ? [
+                {
+                  label: 'Billing',
+                  to: '/billing',
+                  icon: <AttachMoneyIcon />,
+                },
+              ]
+            : []),
         ]
       : []),
   ];
