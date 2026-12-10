@@ -47,7 +47,7 @@ export class BillingService {
   async createCheckoutSession(
     user: UserDto,
   ): Promise<{ clientSecret: string }> {
-    return this.dataSource.transaction(async (manager) => {
+    const result = await this.dataSource.transaction(async (manager) => {
       const tenant = await this.getTenantOrThrow(user.tenantId, manager, true);
 
       const customerId = await this.getOrCreateCustomer(tenant, manager);
@@ -57,10 +57,10 @@ export class BillingService {
       });
 
       for await (const sub of subscriptions) {
-        if (PRO_STATUSES.includes(sub.status))
-          throw new ConflictException(
-            'This company already has a Pro subscription. Use "Manage billing" to change it.',
-          );
+        if (PRO_STATUSES.includes(sub.status)) {
+          await this.applySubscriptionToTenant(tenant, sub, manager);
+          return { alreadyPro: true as const };
+        }
       }
 
       // Close open sessions before creating a new one
@@ -87,8 +87,19 @@ export class BillingService {
           'Stripe returned no client secret.',
         );
       }
-      return { clientSecret: session.client_secret };
+
+      return {
+        alreadyPro: false as const,
+        clientSecret: session.client_secret,
+      };
     });
+
+    if (result.alreadyPro)
+      throw new ConflictException(
+        'This company already has a Pro subscription. Use "Manage billing" to change it.',
+      );
+
+    return { clientSecret: result.clientSecret };
   }
 
   async createPortalSession(user: UserDto): Promise<{ url: string }> {
@@ -175,7 +186,7 @@ export class BillingService {
     }
   }
 
-  /** Synchronizes the subscription status with the tenant's billing information. Cancels incoming duplicates */
+  /** Loads the subscription and its tenant, then applies it */
   private async syncSubscription(
     subscriptionId: string,
     manager: EntityManager,
@@ -198,6 +209,15 @@ export class BillingService {
       return;
     }
 
+    await this.applySubscriptionToTenant(tenant, subscription, manager);
+  }
+
+  /** Writes the subscription onto the tenant. Cancels it if the tenant already has a different Pro subscription */
+  private async applySubscriptionToTenant(
+    tenant: Tenant,
+    subscription: Stripe.Subscription,
+    manager: EntityManager,
+  ): Promise<void> {
     const isDuplicate =
       !!tenant.stripeSubscriptionId &&
       tenant.stripeSubscriptionId !== subscription.id &&
@@ -211,7 +231,7 @@ export class BillingService {
         await this.stripe.subscriptions.cancel(subscription.id);
 
         this.logger.warn(
-          `Incoming subscription duplicates the existing one ${tenant.stripeSubscriptionId} for tenant ${tenantId}. Cancelled subscription ${subscription.id}.`,
+          `Incoming subscription duplicates the existing one ${tenant.stripeSubscriptionId} for tenant ${tenant.id}. Cancelled subscription ${subscription.id}.`,
         );
       }
 

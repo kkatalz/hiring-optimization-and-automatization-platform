@@ -28,6 +28,7 @@ import { CandidateProfileService } from '../candidateProfile/candidateProfile.se
 import { TenantService } from '../tenant/tenant.service';
 import { AuthService } from '../auth/auth.service';
 import { SaplingService } from '../sapling/sapling.service';
+import { BillingService } from '../billing/billing.service';
 import { QuestionType } from '../entities/question.enum';
 import { VacancySubmissionStatus } from '../entities/statuses.enum';
 import { VacancyQuestionDetailedDto } from '../vacancy/dto/vacancyQuestionDetailed.dto';
@@ -203,6 +204,10 @@ describe('ClusteringService', () => {
         TenantService,
         AuthService,
         { provide: SaplingService, useValue: { detectAiContent: () => null } },
+        {
+          provide: BillingService,
+          useValue: { canCreateVacancy: () => Promise.resolve() },
+        },
       ],
     }).compile();
 

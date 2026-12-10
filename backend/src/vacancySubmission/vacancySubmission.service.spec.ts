@@ -42,6 +42,7 @@ import { LanguageLevel } from '../entities/hiring.enum';
 import { VacancySubmissionFilterDto } from './dto/vacancySubmissionFilter.dto';
 import { testSubmissionAnswers } from '../../test/fixtures/testSubmissionAnswers';
 import { SaplingService } from '../sapling/sapling.service';
+import { BillingService } from '../billing/billing.service';
 import { MailService } from '../mail/mail.service';
 
 describe('VacancySubmissionService', () => {
@@ -79,6 +80,10 @@ describe('VacancySubmissionService', () => {
         {
           provide: SaplingService,
           useValue: { detectAiContent: sinon.stub().resolves(null) },
+        },
+        {
+          provide: BillingService,
+          useValue: { canCreateVacancy: () => Promise.resolve() },
         },
       ],
     }).compile();

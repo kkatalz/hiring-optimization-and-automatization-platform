@@ -37,6 +37,7 @@ import { UserModule } from '../user/user.module';
 import { QuestionModule } from '../question/question.module';
 import { CandidateProfileModule } from '../candidateProfile/candidateProfile.module';
 import { SaplingService } from '../sapling/sapling.service';
+import { BillingService } from '../billing/billing.service';
 import { testCandidatesProfiles } from '../../test/fixtures/testCandidatesProfiles';
 import { QuestionType } from '../entities/question.enum';
 import { Question } from '../entities/question';
@@ -68,6 +69,10 @@ describe('VacancyService', () => {
         VacancyService,
         VacancySubmissionService,
         { provide: SaplingService, useValue: { detectAiContent: () => null } },
+        {
+          provide: BillingService,
+          useValue: { canCreateVacancy: () => Promise.resolve() },
+        },
       ],
     }).compile();
 

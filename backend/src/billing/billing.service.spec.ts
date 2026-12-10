@@ -20,7 +20,7 @@ import { testUsers } from '../../test/fixtures/testUsers';
 import { ConflictException } from '@nestjs/common';
 import { setTimeout } from 'timers/promises';
 
-describe.only('BillingService', () => {
+describe('BillingService', () => {
   let billingService: BillingService;
   let tenantRepository: Repository<Tenant>;
   let eventRepository: Repository<StripeWebhookEvent>;
@@ -131,9 +131,11 @@ describe.only('BillingService', () => {
       id: '0bebbaff-77e3-402d-8c41-6438720d40fa',
     };
 
-    it('throw ConflictException when company request for Pro subscription, when it already has one', async () => {
+    it('should throw 409 and sync sub with tenant when tenant does not have a subscription in the DB but has an active one in Stripe', async () => {
       await tenantRepository.update(testTenants[0].id, {
         stripeCustomerId: 'cus_123',
+        stripeSubscriptionId: null,
+        subscriptionStatus: null,
       });
 
       listSubscriptionsStub.returns([fakeSubscription]);
@@ -151,6 +153,19 @@ describe.only('BillingService', () => {
       );
 
       expect(createSessionStub.notCalled).to.equal(true);
+
+      // Sub was synced into tenant
+      const syncedTenant = await tenantRepository.findOneByOrFail({
+        id: userAdmin.tenantId,
+      });
+      expect(syncedTenant.stripeSubscriptionId).to.equal(fakeSubscription.id);
+      expect(syncedTenant.subscriptionStatus).to.equal(fakeSubscription.status);
+      expect(syncedTenant.cancelAtPeriodEnd).to.equal(
+        fakeSubscription.cancel_at_period_end,
+      );
+      expect(syncedTenant.currentPeriodEnd?.getTime()).to.equal(
+        fakeSubscription.items.data[0].current_period_end * 1000,
+      );
     });
 
     it('should close open sessions before creating a new one', async () => {

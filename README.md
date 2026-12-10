@@ -104,6 +104,20 @@ filtered result. Object-level checks run in the service layer, not only at the r
 
 ---
 
+## Billing
+
+Each company is on the **Free** or **Pro** plan, paid through Stripe (test mode).
+
+- **Free** allows up to 3 vacancies. **Pro** removes the limit.
+- A company admin upgrades from the Billing page through Stripe Embedded Checkout, and manages or
+  cancels the subscription in the Stripe Customer Portal.
+- The plan is synced by a signed Stripe webhook (`/billing/webhook`). Each event is stored by id, so a
+  retried event is applied only once.
+- The vacancy limit is checked inside the same transaction that creates the vacancy, with a row lock on
+  the company, so two parallel requests cannot both slip past the limit.
+
+---
+
 ## How the matching works
 
 This is the part of the project I spent the most time on.
@@ -267,6 +281,7 @@ flowchart LR
 | ML        | `ml-kmeans` for applicant clustering                                                 |
 | Jobs      | `@nestjs/schedule` cron for background re-clustering                                 |
 | Email     | SendGrid                                                                             |
+| Payments  | Stripe subscriptions, Embedded Checkout, Customer Portal, webhooks                   |
 | Tests     | Mocha, Chai, Sinon                                                                   |
 
 **Frontend**
@@ -363,6 +378,9 @@ production data without setting anything up.
 | `FRONTEND_URL`                            | Base URL used to build password reset links                                    |
 | `SENDGRID_API_KEY`, `SENDGRID_FROM_EMAIL` | Transactional email                                                            |
 | `SAPLING_API_KEY`                         | AI-text detection. Optional, the feature degrades gracefully without it        |
+| `STRIPE_SECRET_KEY`                       | Stripe API calls (test mode key)                                               |
+| `STRIPE_WEBHOOK_SECRET`                   | Verifying the signature of Stripe webhook events                               |
+| `STRIPE_PRO_PRICE_ID`                     | The Stripe price used for the Pro subscription                                 |
 | `ENABLE_SWAGGER`                          | Forces Swagger on in production                                                |
 | `PORT`                                    | Defaults to 3000                                                               |
 
@@ -378,7 +396,7 @@ cd backend
 npm test
 ```
 
-**499 specs across 14 suites**, run with Mocha against a real PostgreSQL instance rather than mocks.
+**510 specs**, run with Mocha against a real PostgreSQL instance rather than mocks.
 Coverage focuses on the logic that is genuinely hard to get right: match score weighting, clustering
 feature vectors, language-rank matching, tenant isolation and the auth flows.
 
@@ -396,7 +414,7 @@ filters, so each side only runs when its own code changes.
 
 | Workflow      | Runs when             | Steps                                                                                     |
 | ------------- | --------------------- | ----------------------------------------------------------------------------------------- |
-| `backend-ci`  | `backend/**` changes  | Start PostgreSQL with `docker compose`, `npm ci`, build, **run all 499 specs**, tear down |
+| `backend-ci`  | `backend/**` changes  | Start PostgreSQL with `docker compose`, `npm ci`, build, **run all specs**, tear down |
 | `frontend-ci` | `frontend/**` changes | `npm ci`, typecheck, lint, build                                                          |
 
 The backend job runs its tests against a real database started in the runner, so the suite exercises

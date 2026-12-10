@@ -15,6 +15,7 @@ export const baseApi = createApi({
     'Question',
     'Interview',
     'CandidateProfile',
+    'Billing',
   ],
   endpoints: () => ({}),
 });
