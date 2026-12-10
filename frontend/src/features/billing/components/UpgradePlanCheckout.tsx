@@ -1,5 +1,5 @@
-import { stripePublishableKey } from '@/app/config';
-import { Button } from '@mui/material';
+import { isStripeConfigured, stripePublishableKey } from '@/app/config';
+import { Alert, Button } from '@mui/material';
 import { loadStripe } from '@stripe/stripe-js';
 import {
   EmbeddedCheckout,
@@ -7,7 +7,13 @@ import {
 } from '@stripe/react-stripe-js';
 import { useMemo } from 'react';
 
-const stripePromise = loadStripe(stripePublishableKey);
+// null when the key is missing: loadStripe('') would fail and leave an empty form
+const stripePromise = isStripeConfigured
+  ? loadStripe(stripePublishableKey)
+  : null;
+
+export const PAYMENTS_NOT_CONFIGURED =
+  'Payments are not configured: the Stripe publishable key is missing.';
 
 interface UpgradePlanCheckoutProps {
   clientSecret: string;
@@ -28,9 +34,13 @@ const UpgradePlanCheckout = ({
       <Button sx={{ fontWeight: 'bold' }} onClick={onBack}>
         Back
       </Button>
-      <EmbeddedCheckoutProvider stripe={stripePromise} options={options}>
-        <EmbeddedCheckout />
-      </EmbeddedCheckoutProvider>
+      {stripePromise ? (
+        <EmbeddedCheckoutProvider stripe={stripePromise} options={options}>
+          <EmbeddedCheckout />
+        </EmbeddedCheckoutProvider>
+      ) : (
+        <Alert severity='warning'>{PAYMENTS_NOT_CONFIGURED}</Alert>
+      )}
     </>
   );
 };

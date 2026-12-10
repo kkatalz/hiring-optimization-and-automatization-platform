@@ -11,6 +11,7 @@ interface PlanCardProps {
   onUpgrade: () => void;
   isCreatingCheckoutSession: boolean;
   canManage: boolean;
+  canUpgrade: boolean;
   activationPending: boolean;
 }
 
@@ -19,6 +20,7 @@ const PlanCard = ({
   onUpgrade,
   isCreatingCheckoutSession,
   canManage,
+  canUpgrade,
   activationPending,
 }: PlanCardProps) => {
   const [createPortalSession, { isLoading }] = useCreatePortalSessionMutation();
@@ -81,16 +83,19 @@ const PlanCard = ({
             </Typography>
           )}
 
-          {canManage && billing?.plan === 'free' && !activationPending && (
-            <Button
-              variant='contained'
-              color='primary'
-              onClick={onUpgrade}
-              disabled={isCreatingCheckoutSession}
-            >
-              {isCreatingCheckoutSession ? 'Processing...' : 'Upgrade to Pro'}
-            </Button>
-          )}
+          {canManage &&
+            canUpgrade &&
+            billing?.plan === 'free' &&
+            !activationPending && (
+              <Button
+                variant='contained'
+                color='primary'
+                onClick={onUpgrade}
+                disabled={isCreatingCheckoutSession}
+              >
+                {isCreatingCheckoutSession ? 'Processing...' : 'Upgrade to Pro'}
+              </Button>
+            )}
 
           {canManage && !!billing?.status && (
             <Button
