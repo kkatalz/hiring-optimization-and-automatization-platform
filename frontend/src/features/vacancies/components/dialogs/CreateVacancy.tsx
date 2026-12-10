@@ -9,6 +9,8 @@ import { useCreateVacancyMutation } from '@/features/vacancies/api/vacancyEndpoi
 import { type CreateVacancyInput } from '@/types';
 import VacancyForm from '../form/VacancyForm';
 import { Alert, useMediaQuery } from '@mui/material';
+import type { SerializedError } from '@reduxjs/toolkit';
+import type { FetchBaseQueryError } from '@reduxjs/toolkit/query';
 
 const EMPTY_VACANCY_FORM: CreateVacancyInput = {
   name: '',
@@ -39,8 +41,7 @@ export const CreateVacancy = () => {
 
   const [form, setForm] = useState<CreateVacancyInput>(EMPTY_VACANCY_FORM);
 
-  const [createVacancy, { isLoading: isCreating, error: createVacancyError }] =
-    useCreateVacancyMutation();
+  const [createVacancy, { isLoading: isCreating }] = useCreateVacancyMutation();
 
   const handleCreate = async (e: SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -52,16 +53,18 @@ export const CreateVacancy = () => {
       setSuccess(true);
       setForm(EMPTY_VACANCY_FORM);
     } catch (error: unknown) {
-      const err = error as { data?: { error?: string; message?: string } };
+      const err = error as FetchBaseQueryError | SerializedError;
 
-      const backendError = err?.data?.error ?? 'Unknown Error';
-      const backendMessage = err?.data?.message;
-      const alternativeMessage = getErrorMessage(createVacancyError);
-      const message =
-        backendMessage ?? alternativeMessage ?? 'No message provided';
+      const backendError =
+        'data' in err
+          ? ((err.data as { error?: string } | undefined)?.error ??
+            'Unknown Error')
+          : 'Unknown Error';
+
+      const message = getErrorMessage(err);
 
       setError(
-        `Failed to create vacancy. Error: ${backendError}. Message: ${message}. Please try again.`,
+        `Failed to create vacancy. Error: ${backendError}. Message: ${message} Please try again.`,
       );
     }
   };
@@ -83,17 +86,6 @@ export const CreateVacancy = () => {
         <form onSubmit={handleCreate}>
           <DialogTitle>Create Vacancy</DialogTitle>
           <DialogContent sx={{ margin: '2px 6px' }}>
-            {/* Error Alert */}
-            {error && (
-              <Alert
-                severity='error'
-                sx={{ mb: 2 }}
-                onClose={() => setError(null)}
-              >
-                {error}
-              </Alert>
-            )}
-
             <VacancyForm
               value={form}
               onChange={(next) => setForm(next as CreateVacancyInput)}
@@ -106,6 +98,17 @@ export const CreateVacancy = () => {
               Vacancy created successfully!
             </Alert>
           )}
+          {/* Error Alert */}
+          {error && (
+            <Alert
+              severity='error'
+              sx={{ mb: 2 }}
+              onClose={() => setError(null)}
+            >
+              {error}
+            </Alert>
+          )}
+
           <DialogActions sx={{ marginBottom: '15px', marginRight: '20px' }}>
             <Button onClick={handleClose}>Cancel</Button>
             <Button
