@@ -13,6 +13,7 @@ export const billingApi = baseApi.injectEndpoints({
         url: 'billing/checkout-session',
         method: 'POST',
       }),
+      invalidatesTags: (_result, error) => (error ? ['Billing'] : []),
     }),
 
     createPortalSession: builder.mutation<{ url: string }, void>({
