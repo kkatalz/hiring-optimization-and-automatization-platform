@@ -1,10 +1,13 @@
 import { useAppSelector } from '@/app/hooks';
+import { isStripeConfigured } from '@/app/config';
 import {
   useCreateCheckoutSessionMutation,
   useGetBillingQuery,
 } from '@/features/billing/api/billingEndpoints';
 import PlanCard from '@/features/billing/components/PlanCard';
-import UpgradePlanCheckout from '@/features/billing/components/UpgradePlanCheckout';
+import UpgradePlanCheckout, {
+  PAYMENTS_NOT_CONFIGURED,
+} from '@/features/billing/components/UpgradePlanCheckout';
 import { isAdmin } from '@/shared/auth/roles';
 import { getErrorMessage } from '@/shared/lib/errorMessage';
 import { Alert, CircularProgress, Typography } from '@mui/material';
@@ -92,6 +95,10 @@ const BillingPage = () => {
 
       {checkoutError && <Alert severity='error'>{checkoutError}</Alert>}
 
+      {!isStripeConfigured && isAdmin(role) && (
+        <Alert severity='warning'>{PAYMENTS_NOT_CONFIGURED}</Alert>
+      )}
+
       {activationPending && (
         <Alert severity='info'>
           Payment received. Your plan will be activated shortly, refresh the
@@ -110,6 +117,7 @@ const BillingPage = () => {
           onUpgrade={handleUpgrade}
           isCreatingCheckoutSession={isCreatingCheckoutSession}
           canManage={isAdmin(role)}
+          canUpgrade={isStripeConfigured}
           activationPending={activationPending}
         />
       )}

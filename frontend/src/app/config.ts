@@ -7,3 +7,5 @@ export const baseURL =
 
 export const stripePublishableKey =
   import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY ?? ''; // if '' -> the Billing page shows "payments not configured"
+
+export const isStripeConfigured = stripePublishableKey !== '';
