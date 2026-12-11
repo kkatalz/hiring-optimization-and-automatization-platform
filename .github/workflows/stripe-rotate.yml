@@ -1,0 +1,201 @@
+name: Rotate Stripe Sandbox Keys
+
+on:
+  schedule:
+    # 15:00 UTC = 17:00 EET (winter) / 18:00 EEST (summer) every Monday
+    # Scheduled slightly ahead of the 18:44 EET expiry to absorb GitHub Actions cron jitter
+    - cron: '0 15 * * 1'
+  # Allows you to click "Run workflow" manually in the Actions tab
+  workflow_dispatch:
+
+jobs:
+  rotate-stripe:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install Stripe CLI, jq & psql
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y
+          sudo apt-get install -y jq postgresql-client curl gnupg
+          curl -fsSL https://packages.stripe.dev/api/security/keypair/stripe-cli-gpg/public | gpg --dearmor | sudo tee /usr/share/keyrings/stripe.gpg > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/stripe.gpg] https://packages.stripe.dev/stripe-cli-debian-local stable main" | sudo tee /etc/apt/sources.list.d/stripe.list > /dev/null
+          sudo apt-get update -y
+          sudo apt-get install -y stripe
+
+      - name: Create Stripe Sandbox, Product, Price, Portal & Webhook
+        id: stripe_setup
+        env:
+          STRIPE_EMAIL: ${{ secrets.STRIPE_EMAIL }}
+          RENDER_WEBHOOK_URL: ${{ secrets.RENDER_WEBHOOK_URL || 'https://hiring-platform-api-h3bz.onrender.com/billing/webhook' }}
+        run: |
+          set -euo pipefail
+
+          # 1. Create a fresh 7-day claimable sandbox without an account
+          # --non-interactive prints JSON directly (Stripe CLI has no --json flag here)
+          SANDBOX_JSON=$(stripe sandboxes create --email "$STRIPE_EMAIL" --non-interactive --color off)
+          SECRET_KEY=$(echo "$SANDBOX_JSON" | jq -r '.secret_key // .api_key // empty' 2>/dev/null || true)
+          PUBLISHABLE_KEY=$(echo "$SANDBOX_JSON" | jq -r '.publishable_key // empty' 2>/dev/null || true)
+
+          # Mask any parsed keys immediately before any error output
+          if [ -n "$SECRET_KEY" ]; then echo "::add-mask::$SECRET_KEY"; fi
+          if [ -n "$PUBLISHABLE_KEY" ]; then echo "::add-mask::$PUBLISHABLE_KEY"; fi
+
+          if [ -z "$SECRET_KEY" ] || [ -z "$PUBLISHABLE_KEY" ]; then
+            echo "Failed to parse sandbox keys from Stripe CLI output."
+            exit 1
+          fi
+
+          # 2. Create Pro Plan Product
+          PRODUCT_JSON=$(stripe products create \
+            --color off \
+            --api-key "$SECRET_KEY" \
+            --name="Pro plan")
+          PRODUCT_ID=$(echo "$PRODUCT_JSON" | jq -r '.id // empty')
+          if [ -z "$PRODUCT_ID" ]; then
+            echo "Failed to create Stripe product."
+            exit 1
+          fi
+
+          # 3. Create Monthly $5.00 USD Price
+          PRICE_JSON=$(stripe prices create \
+            --color off \
+            --api-key "$SECRET_KEY" \
+            --product="$PRODUCT_ID" \
+            --unit-amount=500 \
+            --currency=usd \
+            -d "recurring[interval]=month")
+          PRICE_ID=$(echo "$PRICE_JSON" | jq -r '.id // empty')
+          if [ -z "$PRICE_ID" ]; then
+            echo "Failed to create Stripe price."
+            exit 1
+          fi
+
+          # 4. Configure Billing Portal
+          stripe billing_portal configurations create \
+            --color off \
+            --api-key "$SECRET_KEY" \
+            -d "features[invoice_history][enabled]=true" \
+            -d "features[payment_method_update][enabled]=true" \
+            -d "features[subscription_cancel][enabled]=true" \
+            -d "features[subscription_cancel][mode]=at_period_end" > /dev/null
+
+          # 5. Create Webhook Endpoint matching BillingService.applyEvent()
+          WEBHOOK_JSON=$(stripe webhook_endpoints create \
+            --color off \
+            --api-key "$SECRET_KEY" \
+            --url="$RENDER_WEBHOOK_URL" \
+            -d "enabled_events[]=checkout.session.completed" \
+            -d "enabled_events[]=customer.subscription.created" \
+            -d "enabled_events[]=customer.subscription.updated" \
+            -d "enabled_events[]=customer.subscription.deleted")
+          WEBHOOK_SECRET=$(echo "$WEBHOOK_JSON" | jq -r '.secret // empty')
+          if [ -z "$WEBHOOK_SECRET" ]; then
+            echo "Failed to create Stripe webhook endpoint."
+            exit 1
+          fi
+          echo "::add-mask::$WEBHOOK_SECRET"
+
+          # Pass outputs to next steps
+          echo "secret_key=$SECRET_KEY" >> "$GITHUB_OUTPUT"
+          echo "publishable_key=$PUBLISHABLE_KEY" >> "$GITHUB_OUTPUT"
+          echo "price_id=$PRICE_ID" >> "$GITHUB_OUTPUT"
+          echo "webhook_secret=$WEBHOOK_SECRET" >> "$GITHUB_OUTPUT"
+
+      - name: Update Render Environment Variables & Trigger Deploy
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ secrets.RENDER_SERVICE_ID }}
+          STRIPE_SECRET_KEY: ${{ steps.stripe_setup.outputs.secret_key }}
+          STRIPE_WEBHOOK_SECRET: ${{ steps.stripe_setup.outputs.webhook_secret }}
+          STRIPE_PRO_PRICE_ID: ${{ steps.stripe_setup.outputs.price_id }}
+        run: |
+          set -euo pipefail
+
+          update_render_env() {
+            local KEY_NAME="$1"
+            local KEY_VALUE="$2"
+            local PAYLOAD
+            PAYLOAD=$(jq -n --arg value "$KEY_VALUE" '{value: $value}')
+            curl -fsS -X PUT "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/env-vars/${KEY_NAME}" \
+              -H "Authorization: Bearer ${RENDER_API_KEY}" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD" > /dev/null
+          }
+
+          update_render_env "STRIPE_SECRET_KEY" "$STRIPE_SECRET_KEY"
+          update_render_env "STRIPE_WEBHOOK_SECRET" "$STRIPE_WEBHOOK_SECRET"
+          update_render_env "STRIPE_PRO_PRICE_ID" "$STRIPE_PRO_PRICE_ID"
+
+          # Trigger a new Render deploy so the backend picks up the new env vars
+          curl -fsS -X POST "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys" \
+            -H "Authorization: Bearer ${RENDER_API_KEY}" \
+            -H "Content-Type: application/json" \
+            -d '{"clearCache": "do_not_clear"}' > /dev/null
+
+      - name: Update Vercel Environment Variable & Trigger Redeploy
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_TEAM_ID: ${{ secrets.VERCEL_TEAM_ID }}
+          VITE_STRIPE_PUBLISHABLE_KEY: ${{ steps.stripe_setup.outputs.publishable_key }}
+        run: |
+          set -euo pipefail
+
+          TEAM_PARAM=""
+          if [ -n "${VERCEL_TEAM_ID:-}" ]; then
+            TEAM_PARAM="&teamId=${VERCEL_TEAM_ID}"
+          fi
+
+          # Upsert VITE_STRIPE_PUBLISHABLE_KEY for production (upsert=true is a query param)
+          ENV_PAYLOAD=$(jq -n --arg value "$VITE_STRIPE_PUBLISHABLE_KEY" '{
+            key: "VITE_STRIPE_PUBLISHABLE_KEY",
+            value: $value,
+            type: "encrypted",
+            target: ["production"]
+          }')
+
+          curl -fsS -X POST "https://api.vercel.com/v10/projects/${VERCEL_PROJECT_ID}/env?upsert=true${TEAM_PARAM}" \
+            -H "Authorization: Bearer ${VERCEL_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "$ENV_PAYLOAD" > /dev/null
+
+          # Fetch latest production deployment ID & project name, then force a fresh rebuild
+          LATEST_DEPLOY_JSON=$(curl -fsS "https://api.vercel.com/v6/deployments?projectId=${VERCEL_PROJECT_ID}&target=production&limit=1${TEAM_PARAM}" \
+            -H "Authorization: Bearer ${VERCEL_TOKEN}")
+          LATEST_DEPLOY_ID=$(echo "$LATEST_DEPLOY_JSON" | jq -r '.deployments[0].uid // empty')
+          LATEST_DEPLOY_NAME=$(echo "$LATEST_DEPLOY_JSON" | jq -r '.deployments[0].name // empty')
+
+          if [ -z "$LATEST_DEPLOY_ID" ] || [ -z "$LATEST_DEPLOY_NAME" ]; then
+            echo "Failed to fetch latest Vercel production deployment."
+            exit 1
+          fi
+
+          REDEPLOY_PAYLOAD=$(jq -n \
+            --arg name "$LATEST_DEPLOY_NAME" \
+            --arg deploymentId "$LATEST_DEPLOY_ID" \
+            '{name: $name, deploymentId: $deploymentId, target: "production"}')
+
+          curl -fsS -X POST "https://api.vercel.com/v13/deployments?forceNew=1${TEAM_PARAM}" \
+            -H "Authorization: Bearer ${VERCEL_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "$REDEPLOY_PAYLOAD" > /dev/null
+
+      - name: Clean Supabase Stripe Events & Tenant Billing Fields
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+
+          psql -v ON_ERROR_STOP=1 "$SUPABASE_DB_URL" << 'SQL'
+          BEGIN;
+          TRUNCATE TABLE public.stripe_webhook_events;
+          UPDATE public.tenants
+          SET
+            stripe_customer_id = NULL,
+            stripe_subscription_id = NULL,
+            subscription_status = NULL,
+            current_period_end = NULL,
+            cancel_at_period_end = false;
+          COMMIT;
+          SQL
