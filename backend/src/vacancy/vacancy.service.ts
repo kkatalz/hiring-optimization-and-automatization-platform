@@ -48,6 +48,7 @@ import {
   toPaginatedResponse,
 } from '../types/pagination';
 import { BillingService } from '../billing/billing.service';
+import { RedisService } from '../redis/redis.service';
 
 @Injectable()
 export class VacancyService {
@@ -66,7 +67,10 @@ export class VacancyService {
 
     private readonly dataSource: DataSource,
     private readonly billingService: BillingService,
+    private readonly redisService: RedisService,
   ) {}
+
+  private static readonly VACANCY_FILTER_CACHE_TTL_SECONDS = 300; // 5 minutes
 
   async findAllVacancies(tenantId?: string): Promise<VacancyDto[]> {
     const vacancies = await this.vacancyRepository.find({
@@ -79,6 +83,11 @@ export class VacancyService {
   /** Tags across all vacancies, scoped to one tenant when a tenantId
    * is given and across every tenant when it is not. */
   async findAllExistingTags(tenantId?: string): Promise<string[]> {
+    const cacheKey = this.buildKeyForTagsCache(tenantId);
+    const cachedTags = await this.redisService.getValue<string[]>(cacheKey);
+
+    if (cachedTags) return cachedTags;
+
     const vacancies = await this.findAllVacancies(tenantId);
 
     const tags = new Set<string>();
@@ -86,12 +95,27 @@ export class VacancyService {
       vacancy.tags?.forEach((tag) => tags.add(tag));
     });
 
-    return Array.from(tags);
+    const result = Array.from(tags);
+
+    // Save the result in Redis for 5 minutes so the next visitor gets a cache hit
+    await this.redisService.setValue(
+      cacheKey,
+      result,
+      VacancyService.VACANCY_FILTER_CACHE_TTL_SECONDS,
+    );
+
+    return result;
   }
 
   /** Language codes across all vacancies, scoped to one tenant when a
    * tenantId is given and across every tenant when it is not. */
   async findAllExistingLanguagesCodes(tenantId?: string): Promise<string[]> {
+    const cacheKey = this.buildKeyForLanguagesCache(tenantId);
+    const cachedLanguages =
+      await this.redisService.getValue<string[]>(cacheKey);
+
+    if (cachedLanguages) return cachedLanguages;
+
     const vacancies = await this.findAllVacancies(tenantId);
 
     const languagesCodes = new Set<string>();
@@ -101,7 +125,15 @@ export class VacancyService {
       });
     });
 
-    return Array.from(languagesCodes);
+    const result = Array.from(languagesCodes);
+
+    await this.redisService.setValue(
+      cacheKey,
+      result,
+      VacancyService.VACANCY_FILTER_CACHE_TTL_SECONDS,
+    );
+
+    return result;
   }
 
   async findAllWithFilters(
@@ -340,6 +372,9 @@ export class VacancyService {
       return this.saveBaseVacancy(vacancyFields, creator, manager);
     });
 
+    // New vacancy may have introduced new tags or languages, so clear old cached lists
+    await this.clearVacancyFilterCache(savedVacancy.tenantId);
+
     if (vacancyQuestions?.length) {
       await this.handleVacancyQuestions(
         savedVacancy.id,
@@ -405,6 +440,12 @@ export class VacancyService {
     vacancy.vacancyQuestions = undefined;
     await this.vacancyRepository.save(vacancy);
 
+    if (
+      updateVacancyDto.tags !== undefined ||
+      updateVacancyDto.languageRequirements !== undefined
+    )
+      await this.clearVacancyFilterCache(vacancy.tenantId);
+
     if (shouldRecalculateMatchScores) {
       await this.recalculateSubmissionMatchScores(vacancyId);
     }
@@ -425,6 +466,9 @@ export class VacancyService {
       }
       throw error; // unexpected → bubbles up as 500, without leaking DB internals
     }
+
+    // Deleted vacancy may have been the last one using a tag or language, so clear old cache
+    await this.clearVacancyFilterCache(vacancy.tenantId);
 
     return vacancy;
   }
@@ -915,4 +959,29 @@ export class VacancyService {
       query.orderBy('vacancy.createdAt', 'DESC');
     }
   }
+
+  // Helper methods for Redis
+  // ---------------------
+  private buildKeyForTagsCache(tenantId?: string): string {
+    return tenantId
+      ? `vacancies:tags:tenant:${tenantId}`
+      : 'vacancies:tags:public';
+  }
+
+  private buildKeyForLanguagesCache(tenantId?: string): string {
+    return tenantId
+      ? `vacancies:languages:tenant:${tenantId}`
+      : 'vacancies:languages:public';
+  }
+
+  //** Deletes the cached (tag and language) filter lists for BOTH this company AND the public job board */
+  private async clearVacancyFilterCache(tenantId: string): Promise<void> {
+    await this.redisService.deleteKeys(
+      this.buildKeyForTagsCache(tenantId),
+      this.buildKeyForTagsCache(),
+      this.buildKeyForLanguagesCache(tenantId),
+      this.buildKeyForLanguagesCache(),
+    );
+  }
+  // -----------------------
 }

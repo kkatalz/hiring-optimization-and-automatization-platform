@@ -5,9 +5,13 @@ import { stripeProvider } from './stripe.provider';
 import { BillingController } from './billing.controller';
 import { BillingService } from './billing.service';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { RedisModule } from '../redis/redis.module';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Tenant, StripeWebhookEvent])],
+  imports: [
+    TypeOrmModule.forFeature([Tenant, StripeWebhookEvent]),
+    RedisModule,
+  ],
   controllers: [BillingController],
   providers: [BillingService, stripeProvider],
   exports: [BillingService],

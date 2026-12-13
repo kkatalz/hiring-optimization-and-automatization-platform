@@ -8,6 +8,7 @@ import { UserModule } from '../user/user.module';
 import { QuestionModule } from '../question/question.module';
 import { VacancySubmissionModule } from '../vacancySubmission/vacancySubmission.module';
 import { BillingModule } from '../billing/billing.module';
+import { RedisModule } from '../redis/redis.module';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { BillingModule } from '../billing/billing.module';
     QuestionModule,
     forwardRef(() => VacancySubmissionModule),
     BillingModule,
+    RedisModule,
   ],
   controllers: [VacancyController],
   providers: [VacancyService],
