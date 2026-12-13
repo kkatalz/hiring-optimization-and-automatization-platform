@@ -23,6 +23,7 @@ import { CandidateProfileModule } from './candidateProfile/candidateProfile.modu
 import { QuestionModule } from './question/question.module';
 import { ClusteringModule } from './clustering/clustering.module';
 import { BillingModule } from './billing/billing.module';
+import { RedisModule } from './redis/redis.module';
 
 @Module({
   imports: [
@@ -43,6 +44,7 @@ import { BillingModule } from './billing/billing.module';
     QuestionModule,
     ClusteringModule,
     BillingModule,
+    RedisModule,
   ],
   providers: [
     {
