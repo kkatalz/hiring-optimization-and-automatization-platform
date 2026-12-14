@@ -23,7 +23,7 @@ rather than at the first request.
 
 ## Redis
 
-Redis (`ioredis`, backed by Docker locally and Render Key Value in production via `REDIS_URL`) handles three concerns:
+Redis (`ioredis`, backed by Docker locally and Upstash Redis in production via `REDIS_URL`) handles three concerns:
 
 - **Tenant-scoped filter caching (`VacancyService`):** Caches existing vacancy tags and language codes under `vacancies:{tags|languages}:tenant:<tenantId>` and `vacancies:{tags|languages}:public` (5-minute TTL) and invalidates both tenant and public keys on vacancy create, tag/language update, or delete. Cache helpers fail open to PostgreSQL if Redis is unreachable.
 - **Distributed rate limiting (`RedisThrottlerStorage`):** Stores `@nestjs/throttler` counters in Redis using an atomic Lua `INCR` + `PEXPIRE` + `PTTL` script so limits survive restarts and share state across instances.
