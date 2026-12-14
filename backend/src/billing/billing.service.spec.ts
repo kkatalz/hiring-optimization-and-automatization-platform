@@ -19,6 +19,7 @@ import { STRIPE_CLIENT } from './stripe.provider';
 import { testUsers } from '../../test/fixtures/testUsers';
 import { ConflictException } from '@nestjs/common';
 import { setTimeout } from 'timers/promises';
+import { RedisService } from '../redis/redis.service';
 
 describe('BillingService', () => {
   let billingService: BillingService;
@@ -33,6 +34,9 @@ describe('BillingService', () => {
   let expireSessionStub: sinon.SinonStub;
   let createSessionStub: sinon.SinonStub;
 
+  let setLockStub: sinon.SinonStub;
+  let deleteLockStub: sinon.SinonStub;
+
   beforeEach(async () => {
     retrieveStub = sinon.stub();
     createCustomerStub = sinon.stub();
@@ -41,6 +45,9 @@ describe('BillingService', () => {
     listSessionsStub = sinon.stub();
     expireSessionStub = sinon.stub();
     createSessionStub = sinon.stub();
+
+    setLockStub = sinon.stub().resolves('fake-lock-token');
+    deleteLockStub = sinon.stub().resolves();
 
     const module: TestingModule = await Test.createTestingModule({
       imports: [
@@ -65,6 +72,13 @@ describe('BillingService', () => {
                 create: createSessionStub,
               },
             },
+          },
+        },
+        {
+          provide: RedisService,
+          useValue: {
+            setLock: setLockStub,
+            deleteLock: deleteLockStub,
           },
         },
       ],
@@ -185,9 +199,12 @@ describe('BillingService', () => {
       expect(createSessionStub.calledOnce).to.equal(true);
     });
 
-    it('should handle two parallel requests one after the other, so the second one sees what the first one did', async () => {
-      const userAdmin = testUsers[0];
-      const userRecruiter = testUsers[1];
+    it('should reject a concurrent request with 409 Conflict when the Redis lock is already held', async () => {
+      const userRecruiter = testUsers[1]; // Same tenantId as userAdmin
+
+      // First call acquires the lock; second call sees the lock is already taken (null)
+      setLockStub.onFirstCall().resolves('lock-token-1');
+      setLockStub.onSecondCall().resolves(null);
 
       createCustomerStub.callsFake(async () => {
         await setTimeout(50);
@@ -198,13 +215,69 @@ describe('BillingService', () => {
       listSessionsStub.returns([]);
       createSessionStub.resolves({ client_secret: 'cs_test_secret' });
 
-      await Promise.all([
+      const results = await Promise.allSettled([
         billingService.createCheckoutSession(userAdmin),
         billingService.createCheckoutSession(userRecruiter),
       ]);
 
+      expect(results[0].status).to.equal('fulfilled');
+      if (results[0].status === 'fulfilled') {
+        expect(results[0].value).to.deep.equal({
+          clientSecret: 'cs_test_secret',
+        });
+      }
+
+      expect(results[1].status).to.equal('rejected');
+      if (results[1].status === 'rejected') {
+        expect(results[1].reason).to.be.instanceOf(ConflictException);
+        expect(results[1].reason.message).to.equal(
+          'A checkout session is already being created for this company. Please wait a moment.',
+        );
+      }
+
+      // Only the winning request ran Stripe operations and released its lock
+      expect(createCustomerStub.calledOnce).to.equal(true);
+      expect(createSessionStub.calledOnce).to.equal(true);
+      expect(
+        deleteLockStub.calledOnceWithExactly(
+          `lock:billing:checkout:${userAdmin.tenantId}`,
+          'lock-token-1',
+        ),
+      ).to.equal(true);
+    });
+
+    it('should reuse the saved stripeCustomerId on a subsequent request after the lock is released', async () => {
+      const userRecruiter = testUsers[1];
+
+      const customerId = 'cus_123';
+      createCustomerStub.resolves({ id: customerId });
+      listSubscriptionsStub.returns([]);
+      listSessionsStub.returns([]);
+      createSessionStub.resolves({ client_secret: 'cs_test_secret' });
+
+      await billingService.createCheckoutSession(userAdmin);
+      await billingService.createCheckoutSession(userRecruiter);
+
       expect(createCustomerStub.calledOnce).to.equal(true);
       expect(createSessionStub.calledTwice).to.equal(true);
+    });
+
+    it('should acquire the Redis lock and release it in finally even when Stripe throws an error', async () => {
+      const lockKey = `lock:billing:checkout:${userAdmin.tenantId}`;
+      createCustomerStub.rejects(new Error('Stripe API unavailable'));
+
+      let caughtError: unknown;
+      try {
+        await billingService.createCheckoutSession(userAdmin);
+      } catch (error) {
+        caughtError = error;
+      }
+
+      expect(caughtError).to.be.instanceOf(Error);
+      expect(setLockStub.calledOnceWithExactly(lockKey, 15_000)).to.equal(true);
+      expect(
+        deleteLockStub.calledOnceWithExactly(lockKey, 'fake-lock-token'),
+      ).to.equal(true);
     });
   });
 
@@ -231,6 +304,12 @@ describe('BillingService', () => {
         type,
         data: { object: { id: subscriptionId } },
       }) as Stripe.Event;
+
+    const createdEvent: Stripe.Event = makeIncomingEvent(
+      'event_123',
+      'customer.subscription.created',
+      fakeSubscription.id,
+    );
 
     it(`should sync subscription with tenant's billing info on customer.subscription.updated`, async () => {
       retrieveStub.resolves(fakeSubscription);
@@ -359,12 +438,6 @@ describe('BillingService', () => {
         subscriptionStatus: 'active',
       });
 
-      const event = makeIncomingEvent(
-        'evt',
-        'customer.subscription.created',
-        fakeSubscription.id,
-      );
-
       retrieveStub.resolves({
         ...fakeSubscription,
         metadata: { tenantId: testTenants[0].id },
@@ -374,7 +447,7 @@ describe('BillingService', () => {
 
       const warnStub = sinon.stub(billingService['logger'], 'warn');
 
-      await billingService.handleEvent(event);
+      await billingService.handleEvent(createdEvent);
 
       expect(
         cancelSubscriptionStub.calledOnceWithExactly(fakeSubscription.id),
@@ -386,7 +459,9 @@ describe('BillingService', () => {
         ),
       ).to.equal(true);
 
-      expect(await eventRepository.countBy({ id: event.id })).to.equal(1);
+      expect(await eventRepository.countBy({ id: createdEvent.id })).to.equal(
+        1,
+      );
 
       const existingTenant = await tenantRepository.findOne({
         where: { id: testTenants[0].id },
@@ -394,6 +469,44 @@ describe('BillingService', () => {
       expect(existingTenant?.stripeSubscriptionId).to.equal(
         stripeSubscriptionId,
       );
+    });
+
+    it('should return if received null for uniqueLockToken', async () => {
+      setLockStub.resolves(null);
+
+      const result = await billingService.handleEvent(createdEvent);
+
+      expect(result).to.be.undefined;
+      expect(
+        setLockStub.calledOnceWithExactly(
+          `lock:billing:webhook:${createdEvent.id}`,
+          30_000,
+        ),
+      ).to.equal(true);
+
+      expect(retrieveStub.notCalled).to.equal(true);
+      expect(deleteLockStub.notCalled).to.equal(true);
+      expect(await eventRepository.countBy({ id: createdEvent.id })).to.equal(
+        0,
+      );
+    });
+
+    it('should acquire the Redis lock and release it in finally even when Stripe throws an error', async () => {
+      const lockKey = `lock:billing:webhook:event_123`;
+      retrieveStub.rejects(new Error('Stripe API unavailable'));
+
+      let caughtError: unknown;
+      try {
+        await billingService.handleEvent(createdEvent);
+      } catch (error) {
+        caughtError = error;
+      }
+
+      expect(caughtError).to.be.instanceOf(Error);
+      expect(setLockStub.calledOnceWithExactly(lockKey, 30_000)).to.equal(true);
+      expect(
+        deleteLockStub.calledOnceWithExactly(lockKey, 'fake-lock-token'),
+      ).to.equal(true);
     });
   });
 });
