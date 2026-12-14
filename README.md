@@ -197,13 +197,13 @@ flowchart LR
 
     subgraph Render
       API["NestJS 11 API<br/>Swagger at /api/docs"]
-      RD[("Render Key Value (Redis)<br/>cache, rate limits, locks")]
     end
 
     subgraph Supabase
       DB[("PostgreSQL<br/>TypeORM migrations")]
     end
 
+    RD[("Upstash Redis<br/>cache, rate limits, locks")]
     SG["SendGrid<br/>password reset,<br/>interview invites"]
     SAP["Sapling AI<br/>text detection"]
 
@@ -283,7 +283,7 @@ flowchart LR
 | ------------- | ---------------------------------------------------------------------------------------- |
 | Framework     | NestJS 11, TypeScript                                                                    |
 | Database      | PostgreSQL 18, TypeORM 0.3 with versioned migrations                                     |
-| Cache & locks | Redis (`ioredis`, Render Key Value) — tenant-scoped caching, rate limiting, Stripe locks |
+| Cache & locks | Redis (`ioredis`, Upstash Redis) — tenant-scoped caching, rate limiting, Stripe locks    |
 | Auth          | JWT access tokens + rotating refresh tokens in httpOnly cookies, bcrypt                  |
 | Security      | helmet, `@nestjs/throttler`, class-validator DTO whitelisting, parameterized queries     |
 | Docs          | Swagger / OpenAPI, served at `/api/docs`                                                 |
@@ -382,7 +382,7 @@ production data without setting anything up.
 | Variable                                  | Used for                                                                                       |
 | ----------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `DATABASE_URL`                            | PostgreSQL connection string. SSL is enabled automatically for non-local hosts                 |
-| `REDIS_URL`                               | Redis connection string (Render Key Value in production). Defaults to `redis://localhost:6379` |
+| `REDIS_URL`                               | Redis connection string (Upstash `rediss://` in production). Defaults to `redis://localhost:6379` |
 | `JWT_ACCESS_SECRET`                       | Signing short-lived access tokens                                                              |
 | `JWT_REFRESH_SECRET`                      | Signing refresh tokens                                                                         |
 | `JWT_RESET_PASSWORD_SECRET`               | Signing single-use password reset tokens                                                       |
