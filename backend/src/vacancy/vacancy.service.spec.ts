@@ -43,6 +43,7 @@ import { QuestionType } from '../entities/question.enum';
 import { Question } from '../entities/question';
 import { TimeCommitment, LanguageLevel } from '../entities/hiring.enum';
 import { PaginatedResponse } from '../types/pagination';
+import { RedisService } from '../redis/redis.service';
 
 describe('VacancyService', () => {
   let service: VacancyService;
@@ -72,6 +73,14 @@ describe('VacancyService', () => {
         {
           provide: BillingService,
           useValue: { canCreateVacancy: () => Promise.resolve() },
+        },
+        {
+          provide: RedisService,
+          useValue: {
+            getValue: () => null,
+            setValue: () => undefined,
+            deleteKeys: () => undefined,
+          },
         },
       ],
     }).compile();

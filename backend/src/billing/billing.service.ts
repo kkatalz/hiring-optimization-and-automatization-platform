@@ -19,6 +19,7 @@ import { UserDto } from '../user/dto/user.dto';
 import { FREE_VACANCY_LIMIT, Plan, PRO_STATUSES } from '../entities/plan';
 import { BillingInfoDto } from './dto/BillingInfoDto';
 import { StripeWebhookEvent } from '../entities/stripeWebhookEvent';
+import { RedisService } from '../redis/redis.service';
 
 @Injectable()
 export class BillingService {
@@ -29,6 +30,7 @@ export class BillingService {
     @InjectRepository(Tenant)
     private readonly tenantRepository: Repository<Tenant>,
     private readonly dataSource: DataSource,
+    private readonly redisService: RedisService,
   ) {}
 
   async getBillingInfo(user: UserDto): Promise<BillingInfoDto> {
@@ -47,10 +49,18 @@ export class BillingService {
   async createCheckoutSession(
     user: UserDto,
   ): Promise<{ clientSecret: string }> {
-    const result = await this.dataSource.transaction(async (manager) => {
-      const tenant = await this.getTenantOrThrow(user.tenantId, manager, true);
+    const lockKey = `lock:billing:checkout:${user.tenantId}`;
+    const uniqueLockToken = await this.redisService.setLock(lockKey, 15_000);
 
-      const customerId = await this.getOrCreateCustomer(tenant, manager);
+    if (!uniqueLockToken) {
+      throw new ConflictException(
+        'A checkout session is already being created for this company. Please wait a moment.',
+      );
+    }
+
+    try {
+      const tenant = await this.getTenantOrThrow(user.tenantId);
+      const customerId = await this.getOrCreateCustomer(tenant);
 
       const subscriptions = this.stripe.subscriptions.list({
         customer: customerId,
@@ -58,8 +68,11 @@ export class BillingService {
 
       for await (const sub of subscriptions) {
         if (PRO_STATUSES.includes(sub.status)) {
-          await this.applySubscriptionToTenant(tenant, sub, manager);
-          return { alreadyPro: true as const };
+          await this.applySubscriptionToTenant(tenant, sub);
+
+          throw new ConflictException(
+            'This company already has a Pro subscription. Use "Manage billing" to change it.',
+          );
         }
       }
 
@@ -89,17 +102,11 @@ export class BillingService {
       }
 
       return {
-        alreadyPro: false as const,
         clientSecret: session.client_secret,
       };
-    });
-
-    if (result.alreadyPro)
-      throw new ConflictException(
-        'This company already has a Pro subscription. Use "Manage billing" to change it.',
-      );
-
-    return { clientSecret: result.clientSecret };
+    } finally {
+      await this.redisService.deleteLock(lockKey, uniqueLockToken);
+    }
   }
 
   async createPortalSession(user: UserDto): Promise<{ url: string }> {
@@ -117,19 +124,31 @@ export class BillingService {
   }
 
   async handleEvent(event: Stripe.Event): Promise<void> {
-    await this.dataSource.transaction(async (manager) => {
-      const webhookEventHappened = await manager.findOneBy(StripeWebhookEvent, {
-        id: event.id,
-      });
+    const lockKey = `lock:billing:webhook:${event.id}`;
+    const uniqueLockToken = await this.redisService.setLock(lockKey, 30_000);
 
-      if (webhookEventHappened) return;
+    if (!uniqueLockToken) return;
 
-      await this.applyEvent(event, manager);
-      await manager.insert(StripeWebhookEvent, {
-        id: event.id,
-        type: event.type,
+    try {
+      await this.dataSource.transaction(async (manager) => {
+        const webhookEventHappened = await manager.findOneBy(
+          StripeWebhookEvent,
+          {
+            id: event.id,
+          },
+        );
+
+        if (webhookEventHappened) return;
+
+        await this.applyEvent(event, manager);
+        await manager.insert(StripeWebhookEvent, {
+          id: event.id,
+          type: event.type,
+        });
       });
-    });
+    } finally {
+      await this.redisService.deleteLock(lockKey, uniqueLockToken);
+    }
   }
 
   async canCreateVacancy(
@@ -216,7 +235,7 @@ export class BillingService {
   private async applySubscriptionToTenant(
     tenant: Tenant,
     subscription: Stripe.Subscription,
-    manager: EntityManager,
+    manager: EntityManager = this.tenantRepository.manager,
   ): Promise<void> {
     const isDuplicate =
       !!tenant.stripeSubscriptionId &&
@@ -258,15 +277,12 @@ export class BillingService {
 
   private async getTenantOrThrow(
     tenantId: string | undefined,
-    manager: EntityManager = this.tenantRepository.manager,
-    lock = false,
   ): Promise<Tenant> {
     if (!tenantId)
       throw new ForbiddenException('This user does not belong to a company.');
 
-    const tenant = await manager.findOne(Tenant, {
+    const tenant = await this.tenantRepository.findOne({
       where: { id: tenantId },
-      ...(lock && { lock: { mode: 'pessimistic_write' } }),
     });
 
     if (!tenant) throw new NotFoundException('Company not found.');
@@ -274,10 +290,7 @@ export class BillingService {
     return tenant;
   }
 
-  private async getOrCreateCustomer(
-    tenant: Tenant,
-    manager: EntityManager,
-  ): Promise<string> {
+  private async getOrCreateCustomer(tenant: Tenant): Promise<string> {
     if (tenant.stripeCustomerId) return tenant.stripeCustomerId; // reuse: one customer per tenant
 
     const customer = await this.stripe.customers.create(
@@ -286,7 +299,7 @@ export class BillingService {
     );
 
     tenant.stripeCustomerId = customer.id;
-    await manager.save(tenant);
+    await this.tenantRepository.save(tenant);
 
     return customer.id;
   }

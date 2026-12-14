@@ -40,6 +40,7 @@ import { testCandidatesProfiles } from '../../test/fixtures/testCandidatesProfil
 import { testQuestions } from '../../test/fixtures/testQuestions';
 import { LanguageLevel, LanguageProficiency } from '../entities/hiring.enum';
 import { MailService } from '../mail/mail.service';
+import { RedisService } from '../redis/redis.service';
 
 const CLUSTERING_VACANCY_ID = 'cc000000-cccc-cccc-cccc-000000000001';
 
@@ -207,6 +208,14 @@ describe('ClusteringService', () => {
         {
           provide: BillingService,
           useValue: { canCreateVacancy: () => Promise.resolve() },
+        },
+        {
+          provide: RedisService,
+          useValue: {
+            getValue: () => null,
+            setValue: () => undefined,
+            deleteKeys: () => undefined,
+          },
         },
       ],
     }).compile();

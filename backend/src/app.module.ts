@@ -23,6 +23,8 @@ import { CandidateProfileModule } from './candidateProfile/candidateProfile.modu
 import { QuestionModule } from './question/question.module';
 import { ClusteringModule } from './clustering/clustering.module';
 import { BillingModule } from './billing/billing.module';
+import { RedisModule } from './redis/redis.module';
+import { RedisThrottlerStorage } from './redis/redis-throttler.storage';
 
 @Module({
   imports: [
@@ -30,8 +32,13 @@ import { BillingModule } from './billing/billing.module';
     TypeOrmModule.forRoot(ormconfig),
     ScheduleModule.forRoot(),
     // Sensitive endpoints tighten this locally with @Throttle.
-    ThrottlerModule.forRoot({
-      throttlers: [{ ttl: 60000, limit: 200 }],
+    ThrottlerModule.forRootAsync({
+      imports: [RedisModule],
+      inject: [RedisThrottlerStorage],
+      useFactory: (storage: RedisThrottlerStorage) => ({
+        throttlers: [{ ttl: 60000, limit: 200 }],
+        storage,
+      }),
     }),
     TenantModule,
     UserModule,
@@ -43,6 +50,7 @@ import { BillingModule } from './billing/billing.module';
     QuestionModule,
     ClusteringModule,
     BillingModule,
+    RedisModule,
   ],
   providers: [
     {

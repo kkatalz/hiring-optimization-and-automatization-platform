@@ -44,6 +44,7 @@ import { testSubmissionAnswers } from '../../test/fixtures/testSubmissionAnswers
 import { SaplingService } from '../sapling/sapling.service';
 import { BillingService } from '../billing/billing.service';
 import { MailService } from '../mail/mail.service';
+import { RedisService } from '../redis/redis.service';
 
 describe('VacancySubmissionService', () => {
   let service: VacancySubmissionService;
@@ -84,6 +85,14 @@ describe('VacancySubmissionService', () => {
         {
           provide: BillingService,
           useValue: { canCreateVacancy: () => Promise.resolve() },
+        },
+        {
+          provide: RedisService,
+          useValue: {
+            getValue: () => null,
+            setValue: () => undefined,
+            deleteKeys: () => undefined,
+          },
         },
       ],
     }).compile();
