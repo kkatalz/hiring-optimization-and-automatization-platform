@@ -9,7 +9,7 @@ Recruiters publish vacancies with weighted requirements. Candidates apply answer
 applicants together with k-means, and shows percentage of AI generated texts (resume, comment). A recruiter opens a
 ranked list.
 
-Full-stack TypeScript: NestJS API, React SPA, PostgreSQL. Deployed and running.
+Full-stack TypeScript: NestJS API, React SPA, PostgreSQL, Redis. Deployed and running.
 
 ---
 
@@ -42,13 +42,14 @@ of them. Every query is scoped to the caller's company, and a request for anothe
 returns `403` rather than an empty list.
 
 **_!! To see the coolest pages_**
+
 - as candidate: log in as candidate and check these pages:
-    * https://hiring-optimization-and-automatizat.vercel.app/my-profile
-    * https://hiring-optimization-and-automatizat.vercel.app/browse/7e5f6a7b-c9d0-4e5f-a06b-5e0000000003/overview
+  - https://hiring-optimization-and-automatizat.vercel.app/my-profile
+  - https://hiring-optimization-and-automatizat.vercel.app/browse/7e5f6a7b-c9d0-4e5f-a06b-5e0000000003/overview
 
 - as admin: log in as admin and check:
-  * https://hiring-optimization-and-automatizat.vercel.app/vacancies/7e5f6a7b-c9d0-4e5f-a06b-5e0000000001/candidates
-  * https://hiring-optimization-and-automatizat.vercel.app/vacancies/7e5f6a7b-c9d0-4e5f-a06b-5e0000000001/vacancy-submissions/9a7b8c9d-e1f2-4a7b-82cd-7a0000000001
+  - https://hiring-optimization-and-automatizat.vercel.app/vacancies/7e5f6a7b-c9d0-4e5f-a06b-5e0000000001/candidates
+  - https://hiring-optimization-and-automatizat.vercel.app/vacancies/7e5f6a7b-c9d0-4e5f-a06b-5e0000000001/vacancy-submissions/9a7b8c9d-e1f2-4a7b-82cd-7a0000000001
 
 ---
 
@@ -82,6 +83,7 @@ returns `403` rather than an empty list.
 
 **Candidate profile**
 <img width="1537" height="852" alt="image" src="https://github.com/user-attachments/assets/f5210463-0089-4026-a27e-8e4a0f70117c" />
+
 </details>
 
 ---
@@ -111,8 +113,12 @@ Each company is on the **Free** or **Pro** plan, paid through Stripe (test mode)
 - **Free** allows up to 3 vacancies. **Pro** removes the limit.
 - A company admin upgrades from the Billing page through Stripe Embedded Checkout, and manages or
   cancels the subscription in the Stripe Customer Portal.
-- The plan is synced by a signed Stripe webhook (`/billing/webhook`). Each event is stored by id, so a
-  retried event is applied only once.
+- The plan is synced by a signed Stripe webhook (`/billing/webhook`). Each event is stored by id in
+  PostgreSQL, so a retried event is applied only once, with a short Redis lock preventing same-millisecond
+  duplicate collisions.
+- Concurrent checkout session creation for the same company is serialized with a Redis distributed lock
+  (`SET ... PX NX` + token-verified Lua unlock), so PostgreSQL rows and connections are not held open while
+  waiting on Stripe's HTTP API.
 - The vacancy limit is checked inside the same transaction that creates the vacancy, with a row lock on
   the company, so two parallel requests cannot both slip past the limit.
 
@@ -191,6 +197,7 @@ flowchart LR
 
     subgraph Render
       API["NestJS 11 API<br/>Swagger at /api/docs"]
+      RD[("Render Key Value (Redis)<br/>cache, rate limits, locks")]
     end
 
     subgraph Supabase
@@ -203,6 +210,7 @@ flowchart LR
     U --> FE
     FE -->|"HTTPS, Bearer JWT<br/>+ httpOnly refresh cookie"| API
     API --> DB
+    API --> RD
     API --> SG
     API --> SAP
 
@@ -219,7 +227,7 @@ Every request walks the same path.
 
 ```mermaid
 flowchart TB
-    C([Client]) -->|"HTTP request<br/>Bearer JWT"| TH["ThrottlerGuard<br/>rate limiting"]
+    C([Client]) -->|"HTTP request<br/>Bearer JWT"| TH["ThrottlerGuard<br/>Redis rate limiting"]
     TH --> MW["AuthMiddleware<br/>verify token, load req.user"]
     MW --> Q1{"Token valid?"}
     Q1 -->|no| E401["401 Unauthorized"]
@@ -242,7 +250,7 @@ flowchart TB
 
 What each layer contributes:
 
-- **Throttler** caps request rates globally, with tighter per-route limits on login, refresh, logout and password reset (10 per minute).
+- **Throttler** caps request rates globally via Redis-backed counters (atomic Lua `INCR` + `PEXPIRE`), with tighter per-route limits on login, refresh, logout and password reset (10 per minute) that survive server restarts and work across instances.
 - **Auth middleware** verifies the access token and attaches the user, so no controller has to parse a header.
 - **Roles guard** reads the `@Roles()` decorator. No decorator means no access.
 - **ValidationPipe** runs with `whitelist`, `forbidNonWhitelisted` and `forbidUnknownValues`, so an unexpected field is a `400`, not silent data.
@@ -271,18 +279,19 @@ flowchart LR
 
 **Backend**
 
-|           |                                                                                      |
-| --------- | ------------------------------------------------------------------------------------ |
-| Framework | NestJS 11, TypeScript                                                                |
-| Database  | PostgreSQL 18, TypeORM 0.3 with versioned migrations                                 |
-| Auth      | JWT access tokens + rotating refresh tokens in httpOnly cookies, bcrypt              |
-| Security  | helmet, `@nestjs/throttler`, class-validator DTO whitelisting, parameterized queries |
-| Docs      | Swagger / OpenAPI, served at `/api/docs`                                             |
-| ML        | `ml-kmeans` for applicant clustering                                                 |
-| Jobs      | `@nestjs/schedule` cron for background re-clustering                                 |
-| Email     | SendGrid                                                                             |
-| Payments  | Stripe subscriptions, Embedded Checkout, Customer Portal, webhooks                   |
-| Tests     | Mocha, Chai, Sinon                                                                   |
+|               |                                                                                          |
+| ------------- | ---------------------------------------------------------------------------------------- |
+| Framework     | NestJS 11, TypeScript                                                                    |
+| Database      | PostgreSQL 18, TypeORM 0.3 with versioned migrations                                     |
+| Cache & locks | Redis (`ioredis`, Render Key Value) — tenant-scoped caching, rate limiting, Stripe locks |
+| Auth          | JWT access tokens + rotating refresh tokens in httpOnly cookies, bcrypt                  |
+| Security      | helmet, `@nestjs/throttler`, class-validator DTO whitelisting, parameterized queries     |
+| Docs          | Swagger / OpenAPI, served at `/api/docs`                                                 |
+| ML            | `ml-kmeans` for applicant clustering                                                     |
+| Jobs          | `@nestjs/schedule` cron for background re-clustering                                     |
+| Email         | SendGrid                                                                                 |
+| Payments      | Stripe subscriptions, Embedded Checkout, Customer Portal, webhooks                       |
+| Tests         | Mocha, Chai, Sinon                                                                       |
 
 **Frontend**
 
@@ -317,6 +326,8 @@ backend/src/
 ├── vacancySubmission/     applications, match scoring, filtering
 ├── clustering/            feature vectors, k-means, cron re-clustering
 ├── interview/             scheduling, cancellation, email notifications
+├── billing/               Stripe subscriptions, checkout locks, webhooks
+├── redis/                 ioredis service, fail-open cache, Lua locks, throttler storage
 ├── sapling/               AI-generated-text detection
 ├── mail/                  SendGrid wrapper
 ├── guards/                RolesGuard
@@ -338,14 +349,14 @@ frontend/src/
 
 ## Running locally
 
-**Prerequisites:** Node.js 22, Docker (for PostgreSQL).
+**Prerequisites:** Node.js 22, Docker (for PostgreSQL and Redis).
 
 ### Backend
 
 ```bash
 cd backend
 cp .env.example .env          # fill in with real secrets
-docker compose up -d          # starts PostgreSQL
+docker compose up -d          # starts PostgreSQL and Redis
 npm ci
 npm run migration:run         # apply schema
 npm run db:seed               # optional: demo companies, users and vacancies
@@ -368,21 +379,22 @@ production data without setting anything up.
 
 ### Environment variables
 
-| Variable                                  | Used for                                                                       |
-| ----------------------------------------- | ------------------------------------------------------------------------------ |
-| `DATABASE_URL`                            | PostgreSQL connection string. SSL is enabled automatically for non-local hosts |
-| `JWT_ACCESS_SECRET`                       | Signing short-lived access tokens                                              |
-| `JWT_REFRESH_SECRET`                      | Signing refresh tokens                                                         |
-| `JWT_RESET_PASSWORD_SECRET`               | Signing single-use password reset tokens                                       |
-| `CORS_ORIGIN`                             | Comma-separated list of allowed origins                                        |
-| `FRONTEND_URL`                            | Base URL used to build password reset links                                    |
-| `SENDGRID_API_KEY`, `SENDGRID_FROM_EMAIL` | Transactional email                                                            |
-| `SAPLING_API_KEY`                         | AI-text detection. Optional, the feature degrades gracefully without it        |
-| `STRIPE_SECRET_KEY`                       | Stripe API calls (test mode key)                                               |
-| `STRIPE_WEBHOOK_SECRET`                   | Verifying the signature of Stripe webhook events                               |
-| `STRIPE_PRO_PRICE_ID`                     | The Stripe price used for the Pro subscription                                 |
-| `ENABLE_SWAGGER`                          | Forces Swagger on in production                                                |
-| `PORT`                                    | Defaults to 3000                                                               |
+| Variable                                  | Used for                                                                                       |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                            | PostgreSQL connection string. SSL is enabled automatically for non-local hosts                 |
+| `REDIS_URL`                               | Redis connection string (Render Key Value in production). Defaults to `redis://localhost:6379` |
+| `JWT_ACCESS_SECRET`                       | Signing short-lived access tokens                                                              |
+| `JWT_REFRESH_SECRET`                      | Signing refresh tokens                                                                         |
+| `JWT_RESET_PASSWORD_SECRET`               | Signing single-use password reset tokens                                                       |
+| `CORS_ORIGIN`                             | Comma-separated list of allowed origins                                                        |
+| `FRONTEND_URL`                            | Base URL used to build password reset links                                                    |
+| `SENDGRID_API_KEY`, `SENDGRID_FROM_EMAIL` | Transactional email                                                                            |
+| `SAPLING_API_KEY`                         | AI-text detection. Optional, the feature degrades gracefully without it                        |
+| `STRIPE_SECRET_KEY`                       | Stripe API calls (test mode key)                                                               |
+| `STRIPE_WEBHOOK_SECRET`                   | Verifying the signature of Stripe webhook events                                               |
+| `STRIPE_PRO_PRICE_ID`                     | The Stripe price used for the Pro subscription                                                 |
+| `ENABLE_SWAGGER`                          | Forces Swagger on in production                                                                |
+| `PORT`                                    | Defaults to 3000                                                                               |
 
 The API refuses to boot if a required variable is missing, so a misconfigured deploy fails loudly at
 startup instead of at the first request.
@@ -396,14 +408,14 @@ cd backend
 npm test
 ```
 
-**510 specs**, run with Mocha against a real PostgreSQL instance rather than mocks.
+**525 specs**, run with Mocha against real PostgreSQL and Redis instances rather than mocks.
 Coverage focuses on the logic that is genuinely hard to get right: match score weighting, clustering
-feature vectors, language-rank matching, tenant isolation and the auth flows.
+feature vectors, language-rank matching, tenant isolation, Redis caching/locking/throttling and the auth flows.
 
-The suite provisions its own database. A Mocha root hook starts a throwaway Postgres container
-tuned for speed (tmpfs storage, `fsync=off`), waits for it, creates the test database, and tears it
+The suite provisions its own infrastructure. A Mocha root hook starts throwaway Postgres (tmpfs storage,
+`fsync=off`) and Redis containers, waits for both to be ready, creates the test database, and tears them
 down when the run finishes. `npm test` on a clean checkout just works, which is also why CI needs no
-database service block.
+separate database or Redis service blocks.
 
 ---
 
@@ -412,10 +424,10 @@ database service block.
 Two GitHub Actions workflows run on every push and on every pull request to `main`. Both use path
 filters, so each side only runs when its own code changes.
 
-| Workflow      | Runs when             | Steps                                                                                     |
-| ------------- | --------------------- | ----------------------------------------------------------------------------------------- |
-| `backend-ci`  | `backend/**` changes  | Start PostgreSQL with `docker compose`, `npm ci`, build, **run all specs**, tear down |
-| `frontend-ci` | `frontend/**` changes | `npm ci`, typecheck, lint, build                                                          |
+| Workflow      | Runs when             | Steps                                                                                           |
+| ------------- | --------------------- | ----------------------------------------------------------------------------------------------- |
+| `backend-ci`  | `backend/**` changes  | Start PostgreSQL and Redis with `docker compose`, `npm ci`, build, **run all specs**, tear down |
+| `frontend-ci` | `frontend/**` changes | `npm ci`, typecheck, lint, build                                                                |
 
 The backend job runs its tests against a real database started in the runner, so the suite exercises
 actual queries, migrations and constraints rather than stubbed repositories.
