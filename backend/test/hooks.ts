@@ -2,6 +2,7 @@ const dockerCompose = require('docker-compose');
 const dotenv = require('dotenv');
 
 dotenv.config();
+process.env.REDIS_URL = 'redis://localhost:6380';
 
 exports.mochaHooks = {
   beforeAll: async () => {
@@ -13,6 +14,11 @@ exports.mochaHooks = {
       await dockerCompose.exec(
         'database',
         ['sh', '-c', 'until pg_isready ; do sleep 1; done'],
+        { cwd: __dirname },
+      );
+      await dockerCompose.exec(
+        'redis',
+        ['sh', '-c', 'until redis-cli ping | grep -q PONG; do sleep 1; done'],
         { cwd: __dirname },
       );
       await dockerCompose.exec(

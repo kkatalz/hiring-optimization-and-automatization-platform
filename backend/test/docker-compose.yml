@@ -18,3 +18,9 @@ services:
       - '65432:5432'
     tmpfs:
       - /var/lib/postgresql/data:rw
+
+  redis:
+    image: redis:7-alpine
+    container_name: 'redis-for-it'
+    ports:
+      - '6380:6379'
