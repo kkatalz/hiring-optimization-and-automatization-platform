@@ -2,9 +2,9 @@ name: Rotate Stripe Sandbox Keys
 
 on:
   schedule:
-    # 15:00 UTC = 17:00 EET (winter) / 18:00 EEST (summer) every Monday
+    # 14:00 UTC = 16:00 EET (winter) / 17:00 EEST (summer) every Monday
     # Scheduled slightly ahead of the 18:44 EET expiry to absorb GitHub Actions cron jitter
-    - cron: '0 15 * * 1'
+    - cron: '0 14 * * 1'
   # Allows you to click "Run workflow" manually in the Actions tab
   workflow_dispatch:
 
@@ -32,8 +32,10 @@ jobs:
           set -euo pipefail
 
           # 1. Create a fresh 7-day claimable sandbox without an account
-          # --non-interactive prints JSON directly (Stripe CLI has no --json flag here)
-          SANDBOX_JSON=$(stripe sandboxes create --email "$STRIPE_EMAIL" --non-interactive --color off)
+          # The CLI has no --json flag here: it prints progress text before and after the
+          # pretty-printed JSON on stdout, so keep only the top-level { ... } block
+          SANDBOX_OUTPUT=$(stripe sandboxes create --email "$STRIPE_EMAIL" --non-interactive --color off)
+          SANDBOX_JSON=$(echo "$SANDBOX_OUTPUT" | sed -n '/^{$/,/^}$/p')
           SECRET_KEY=$(echo "$SANDBOX_JSON" | jq -r '.secret_key // .api_key // empty' 2>/dev/null || true)
           PUBLISHABLE_KEY=$(echo "$SANDBOX_JSON" | jq -r '.publishable_key // empty' 2>/dev/null || true)
 
@@ -42,7 +44,13 @@ jobs:
           if [ -n "$PUBLISHABLE_KEY" ]; then echo "::add-mask::$PUBLISHABLE_KEY"; fi
 
           if [ -z "$SECRET_KEY" ] || [ -z "$PUBLISHABLE_KEY" ]; then
-            echo "Failed to parse sandbox keys from Stripe CLI output."
+            # Never print the raw output: it can contain keys or login URLs
+            if [[ "$SANDBOX_OUTPUT" == *"Could not provision a sandbox"* ]]; then
+              echo "Stripe refused to provision a sandbox (rate limit or server error) and fell back to browser login."
+            else
+              echo "Failed to parse sandbox keys from Stripe CLI output."
+            fi
+            stripe version || true
             exit 1
           fi
 
