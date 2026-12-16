@@ -22,3 +22,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+playwright-report/   # generated HTML test report
+test-results/        # failure screenshots, traces, and videos
+e2e/.auth/     # saved real-backend cookies (storageState)
