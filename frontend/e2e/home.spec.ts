@@ -1,6 +1,5 @@
 import { expect, test } from '@playwright/test';
-
-const API_BASE = 'http://localhost:5174/api';
+import { API_BASE } from './helpers/mockApi';
 
 test('landing page renders hero content and navigates to public job board (/browse) ', async ({
   page,
