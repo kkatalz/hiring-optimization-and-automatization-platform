@@ -7,7 +7,7 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 
 export default defineConfig([
   // playground/ is scratch space for lesson exercises
-  globalIgnores(['dist', 'playground']),
+  globalIgnores(['dist', 'playground', 'playwright-report', 'test-results']),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [
@@ -18,6 +18,17 @@ export default defineConfig([
     ],
     languageOptions: {
       globals: globals.browser,
+    },
+  },
+  {
+    files: ['playwright.config.ts', 'e2e/**/*.ts'],
+    languageOptions: {
+      // Allow Node globals like process.env and Buffer inside Playwright test files
+      globals: { ...globals.browser, ...globals.node },
+    },
+    rules: {
+      // Playwright fixtures take a callback named `use`, which ESLint mistakes for a React hook
+      'react-hooks/rules-of-hooks': 'off',
     },
   },
 ]);
