@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures/testFixtures';
 import {
   API_BASE,
   createFakeJwt,
@@ -7,7 +7,6 @@ import {
   paginate,
   registerApiFallback,
 } from './helpers/mockApi';
-import { LoginPage } from './pages/LoginPage';
 import { CANDIDATE_USER, RECRUITER_USER } from './fixtures/mockedEntities';
 
 test.describe('Authentication and route guards', () => {
@@ -29,6 +28,7 @@ test.describe('Authentication and route guards', () => {
 
   test('shows backend error message on invalid login and toggles password visibility', async ({
     page,
+    loginPage,
   }) => {
     await page.route(`${API_BASE}/auth/login`, (route) =>
       fulfilledJsonResponse(
@@ -38,7 +38,6 @@ test.describe('Authentication and route guards', () => {
       ),
     );
 
-    const loginPage = new LoginPage(page);
     await loginPage.goto();
 
     // Verify PasswordField's eye button switches <input type="password"> to <input type="text">
@@ -58,6 +57,7 @@ test.describe('Authentication and route guards', () => {
 
   test('redirects a recruiter to /vacancies after login and shows staff navigation', async ({
     page,
+    loginPage,
   }) => {
     await page.route(`${API_BASE}/auth/login`, (route) =>
       fulfilledJsonResponse(route, {
@@ -79,7 +79,6 @@ test.describe('Authentication and route guards', () => {
       (route) => fulfilledJsonResponse(route, []),
     );
 
-    const loginPage = new LoginPage(page);
     await loginPage.goto();
     await loginPage.signIn(RECRUITER_USER.email, 'ValidPass123!');
 
@@ -94,6 +93,7 @@ test.describe('Authentication and route guards', () => {
 
   test('redirects a candidate to /browse and blocks /vacancies via RequireRole', async ({
     page,
+    loginPage,
   }) => {
     await page.route(`${API_BASE}/auth/login`, (route) =>
       fulfilledJsonResponse(route, {
@@ -115,7 +115,6 @@ test.describe('Authentication and route guards', () => {
       (route) => fulfilledJsonResponse(route, []),
     );
 
-    const loginPage = new LoginPage(page);
     await loginPage.goto();
     await loginPage.signIn(CANDIDATE_USER.email, 'ValidPass123!');
 
