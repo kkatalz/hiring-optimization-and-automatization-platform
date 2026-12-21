@@ -5,7 +5,9 @@ dotenv.config();
 process.env.REDIS_URL = 'redis://localhost:6380';
 
 exports.mochaHooks = {
-  beforeAll: async () => {
+  beforeAll: async function () {
+    this.timeout(60000);
+
     if (process.env.WITHOUT_DOCKER) return;
     console.time('global-setup');
     try {

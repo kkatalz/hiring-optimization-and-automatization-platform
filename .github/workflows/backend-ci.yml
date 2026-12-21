@@ -29,13 +29,8 @@ jobs:
           cache: 'npm'
           cache-dependency-path: backend/package-lock.json
 
-      - name: Start Docker services
-        run: docker compose up -d
-
-      - name: Wait for DB to be ready
-        run: |
-          echo "Waiting for database..."
-          sleep 10
+      - name: Pull test Docker images
+        run: docker compose -f test/docker-compose.yml pull
 
       - name: Build and test server
         env:
@@ -44,7 +39,3 @@ jobs:
           npm ci
           npm run build
           npm test
-
-      - name: Stop Docker services
-        if: always()
-        run: docker compose down
