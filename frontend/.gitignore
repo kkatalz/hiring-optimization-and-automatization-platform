@@ -23,6 +23,11 @@ dist-ssr
 *.sln
 *.sw?
 
-playwright-report/   # generated HTML test report
-test-results/        # failure screenshots, traces, and videos
-e2e/.auth/     # saved real-backend cookies (storageState)
+# Playwright E2E outputs
+
+# Generated HTML test report
+playwright-report/
+# Failure screenshots, traces, and videos
+test-results/
+# Saved real-backend cookies (storageState)
+e2e/.auth/
