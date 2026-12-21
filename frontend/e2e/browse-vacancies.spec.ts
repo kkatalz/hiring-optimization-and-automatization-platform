@@ -6,7 +6,7 @@ import {
   paginate,
   registerApiFallback,
 } from './helpers/mockApi';
-import { SAMPLE_VACANCIES } from './mockedEntities';
+import { SAMPLE_VACANCIES } from './fixtures/mockedEntities';
 
 test.describe('Public job board (/browse)', () => {
   test.beforeEach(async ({ page }) => {

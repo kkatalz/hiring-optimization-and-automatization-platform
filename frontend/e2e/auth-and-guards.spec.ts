@@ -8,7 +8,7 @@ import {
   registerApiFallback,
 } from './helpers/mockApi';
 import { LoginPage } from './pages/LoginPage';
-import { CANDIDATE_USER, RECRUITER_USER } from './mockedEntities';
+import { CANDIDATE_USER, RECRUITER_USER } from './fixtures/mockedEntities';
 
 test.describe('Authentication and route guards', () => {
   test.beforeEach(async ({ page }) => {

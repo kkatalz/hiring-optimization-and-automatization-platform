@@ -1,4 +1,4 @@
-import type { User, Vacancy } from '../src/types';
+import type { User, Vacancy } from '../../src/types';
 
 export const RECRUITER_USER: User = {
   id: 'recruiter-1',
